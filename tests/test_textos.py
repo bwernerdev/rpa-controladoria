@@ -6,6 +6,12 @@ from simulador import core
 
 
 class Textos(unittest.TestCase):
+    def test_nome_do_app(self):
+        # a v1.16.17 saiu com o nome codificado duas vezes (titulo, cabecalho, splash e propriedades do exe)
+        from versao import NOME
+
+        self.assertEqual(NOME, "Robô SRP")
+
     def test_plural(self):
         self.assertEqual(core.qtd(1, "nota", "notas"), "1 nota")
         self.assertEqual(core.qtd(0, "nota", "notas"), "0 notas")
