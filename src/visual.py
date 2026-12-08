@@ -4,7 +4,6 @@ escura, piscar na barra de tarefas), textos da tela (ESTADOS, tipo_mensagem, dur
 BarraFina, Cartao, Console, dialogo, icones). O COR e um dict unico: trocar o tema faz COR.update(...) e refaz a tela.
 `ESCALA` muda com o monitor: use sempre visual.px()/esp()/fonte(), nunca copie o valor."""
 import ctypes
-import math
 import re
 import sys
 import tkinter as tk
@@ -34,31 +33,31 @@ except Exception:  # sem arrastar e soltar: o botao de escolher continua funcion
     DND_FILES, RaizTk = None, tk.Tk
 
 
-PALETAS = {
+PALETAS = {  # DESIGN.md; nenhuma cor pode cair nas faixas de core.CORES (o robo le a tela por cor)
     "claro": {
-        "fundo": "#f6f7f9", "cartao": "#ffffff", "borda": "#e2e5ea", "borda_forte": "#c9ced6", "texto": "#1f2328",
-        "suave": "#6b7280", "destaque": "#2f5bd3", "destaque_hover": "#2749ad", "no_destaque": "#ffffff",
-        "ok": "#177233", "ok_fundo": "#d9f2e1", "erro": "#c62828", "erro_fundo": "#fdf2f2", "aviso": "#9a6700",
-        "azul_fundo": "#eef3fd", "cinza_fundo": "#f1f3f5", "botao": "#e8ebef", "botao_hover": "#dde1e7",
-        "console": "#fbfbfc", "console_texto": "#4b5260",
-        "aviso_fundo": "#fff7e0", "aviso_borda": "#efd08a", "zebra": "#f9fafb", "ok_serie_fundo": "#b4e0c1",
-        "ok_serie_texto": "#0f5c27", "desativado": "#858b94", "tracejado": "#878e98",
+        "fundo": "#eef0f1", "cartao": "#ffffff", "borda": "#c5ccd0", "borda_forte": "#868a90", "texto": "#15191c",
+        "suave": "#55606a", "destaque": "#0f5e63", "destaque_hover": "#0a474b", "no_destaque": "#ffffff",
+        "ok": "#1e6b34", "ok_fundo": "#dff0e2", "erro": "#a82020", "erro_fundo": "#fbe5e5", "aviso": "#7a5200",
+        "azul_fundo": "#d5e9e8", "cinza_fundo": "#e3e7e9", "botao": "#dde2e5", "botao_hover": "#d1d8dc",
+        "console": "#f7f8f9", "console_texto": "#3f474e",
+        "aviso_fundo": "#fff0c2", "aviso_borda": "#d9b45a", "zebra": "#f6f7f8", "ok_serie_fundo": "#b4ddbf",
+        "ok_serie_texto": "#0f5c27", "desativado": "#707880",
     },
     "escuro": {
-        "fundo": "#17191e", "cartao": "#1f2229", "borda": "#2e333c", "borda_forte": "#454c58", "texto": "#e6e8eb",
-        "suave": "#9aa1ab", "destaque": "#6b93f0", "destaque_hover": "#86a7f3", "no_destaque": "#0f1115",
-        "ok": "#57c27a", "ok_fundo": "#1f3d2a", "erro": "#f07a7a", "erro_fundo": "#2e1f21", "aviso": "#d9a441",
-        "azul_fundo": "#222c40", "cinza_fundo": "#262a32", "botao": "#2b3039", "botao_hover": "#353b46",
-        "console": "#1b1e24", "console_texto": "#b8bec7",
-        "aviso_fundo": "#2b2517", "aviso_borda": "#6b5524", "zebra": "#232730", "ok_serie_fundo": "#2c5a3b",
-        "ok_serie_texto": "#8fe0a8", "desativado": "#737a87", "tracejado": "#646c7a",
+        "fundo": "#15181a", "cartao": "#1c2023", "borda": "#353c41", "borda_forte": "#6b747b", "texto": "#e4e8ea",
+        "suave": "#9ba6ad", "destaque": "#5fb8b0", "destaque_hover": "#7ccbc4", "no_destaque": "#0b1516",
+        "ok": "#6cc98a", "ok_fundo": "#1b3524", "erro": "#f08080", "erro_fundo": "#3a1f20", "aviso": "#e0ae45",
+        "azul_fundo": "#17393a", "cinza_fundo": "#262b2f", "botao": "#2a3034", "botao_hover": "#343b40",
+        "console": "#191c1f", "console_texto": "#b8c0c5",
+        "aviso_fundo": "#332a12", "aviso_borda": "#6b5524", "zebra": "#21262a", "ok_serie_fundo": "#2c5a3b",
+        "ok_serie_texto": "#9be6b3", "desativado": "#737d85",
     },
 }
 TEMAS = {"auto": "Automático", "claro": "Claro", "escuro": "Escuro"}  # nomes no seletor das Opcoes
 COR = dict(PALETAS["claro"])
 FONTE = "Segoe UI"
 FONTE_FORTE = "Segoe UI Semibold"
-ESTADOS = {"pendente": "○  Pendente", "executando": "●  Em andamento", "pausado": "●  Pausada", "ok": "●  Concluída", "erro": "●  Erro"}
+ESTADOS = {"pendente": "Pendente", "executando": "●  Em andamento", "pausado": "●  Pausada", "ok": "●  Concluída", "erro": "●  Erro"}
 ESCALA = 1.0  # DPI do monitor / 96; tamanhos em pixels passam por px()
 
 
@@ -74,7 +73,7 @@ def esp(passos):
 
 
 # escala de tipos (v1.14.0): os tamanhos da tela, em pontos, por nome
-TIPO = {"legenda": 8, "pequeno": 9, "corpo": 10, "subtitulo": 11, "titulo": 13, "numero": 15}
+TIPO = {"legenda": 9, "pequeno": 9, "corpo": 10, "subtitulo": 11, "titulo": 13, "numero": 15}
 
 
 def fonte(tamanho, forte=False, mono=False):
@@ -189,7 +188,7 @@ class BarraFina(ctk.CTkProgressBar):
 
     def __init__(self, pai):
         self._valor, self._maximo, self._fracao, self._cor = 0, 1, None, COR["destaque"]
-        super().__init__(pai, height=px(6), corner_radius=px(3), border_width=0, fg_color=COR["borda"],
+        super().__init__(pai, height=px(4), corner_radius=px(2), border_width=0, fg_color=COR["borda"],
                          progress_color=COR["destaque"], mode="determinate")
         self._desenhar()
 
@@ -219,6 +218,25 @@ class BarraFina(ctk.CTkProgressBar):
         return {"value": self._valor, "maximum": self._maximo}.get(chave) if chave in ("value", "maximum") else super().__getitem__(chave)
 
 
+def focavel(botao):
+    """CTkButton so aceita mouse: aqui o Tab chega nele, Enter/Espaco clicam e o foco ganha um anel."""
+    antes = {}
+
+    def clicar(_evento):
+        botao.invoke()  # desativado nao faz nada
+        return "break"  # senao o Enter do dialogo clicaria tambem o botao padrao
+
+    def entrou(_evento):
+        antes.update(border_width=botao.cget("border_width"), border_color=botao.cget("border_color"))
+        botao.configure(border_width=px(2), border_color=COR["texto"])
+
+    tk.Misc.configure(botao, takefocus=1)
+    tk.Misc.bind(botao, "<Return>", clicar)
+    tk.Misc.bind(botao, "<space>", clicar)
+    tk.Misc.bind(botao, "<FocusIn>", entrou)
+    tk.Misc.bind(botao, "<FocusOut>", lambda _e: antes and botao.configure(**antes))
+
+
 class Botao(ctk.CTkButton):
     """Botao de cantos redondos (customtkinter) que aceita os style= dos ttk.Button de antes ("Primario.TButton",
     "Secundario.TButton", "Perigo.TButton") e state=. Largura = texto + 16 px de cada lado (o CTkButton nao tem
@@ -226,8 +244,9 @@ class Botao(ctk.CTkButton):
 
     def __init__(self, pai, text="", style="Secundario.TButton", command=None, state="normal"):
         self._tk_pai, self._estilo, self._estado, self._texto = pai.tk, style, state, text
-        super().__init__(pai, command=command, corner_radius=px(6), border_width=0, height=px(34), **self._opcoes())
+        super().__init__(pai, command=command, corner_radius=px(3), border_width=0, height=px(30), **self._opcoes())
         self._aplicadas = self._opcoes()
+        focavel(self)
 
     def _opcoes(self):
         tipo = self._estilo.split(".")[0]
@@ -264,7 +283,7 @@ class Cartao(ctk.CTkFrame):
     CTkFrame e coberto pelo proprio Canvas). Filhos tk com o fundo do cartao precisam de margem de ~4 px para nao
     cobrir os cantos. Arrastar e soltar: registra o cartao e o Canvas de dentro (e ele que recebe o mouse)."""
 
-    def __init__(self, pai, bg=None, borda=None, raio=8):
+    def __init__(self, pai, bg=None, borda=None, raio=4):
         super().__init__(pai, corner_radius=px(raio), border_width=1, fg_color=bg or COR["cartao"],
                          border_color=borda or COR["borda"], width=px(40), height=px(40))
         self._pronto = True
@@ -330,24 +349,9 @@ class Console(ctk.CTkTextbox):
         return super().delete(index1, index2)
 
 
-def icone_planilha(lado, cor, fundo):
-    """Icone de planilha desenhado (v1.13.3; o caractere da fonte saia serrilhado): folha de cantos redondos na `cor`,
-    com a linha do cabecalho e a grade vazadas na cor do `fundo`; desenhado 4x e reduzido para suavizar."""
-    from PIL import Image, ImageDraw
-    grande = lado * 4
-    imagem = Image.new("RGBA", (grande, grande), (0, 0, 0, 0))
-    desenho = ImageDraw.Draw(imagem)
-    x0 = y0 = grande * 0.08
-    x1 = y1 = grande * 0.92
-    desenho.rounded_rectangle((x0, y0, x1, y1), radius=grande * 0.16, fill=cor)
-    traco = max(4, grande // 16)
-    cabecalho = y0 + (y1 - y0) * 0.32
-    for fracao in (0.32, 0.55, 0.78):
-        y = y0 + (y1 - y0) * fracao
-        desenho.line([(x0, y), (x1, y)], fill=fundo, width=traco)
-    x = x0 + (x1 - x0) * 0.38
-    desenho.line([(x, cabecalho), (x, y1)], fill=fundo, width=traco)
-    return ImageTk.PhotoImage(imagem.resize((lado, lado), Image.LANCZOS))
+def abreviar(nome, limite=48):
+    """Nome de arquivo longo: corta no meio, mantendo o comeco e a extensao."""
+    return nome if len(nome) <= limite else f"{nome[:limite // 2]}…{nome[-(limite // 2 - 1):]}"
 
 
 def icone_dialogo(lado, tipo):
@@ -441,15 +445,3 @@ def dialogo(dono, titulo, texto, botoes, tipo="info", lista=None, padrao=-1, can
         pass
     raiz.wait_window(janela)
     return resposta["valor"]
-
-
-def retangulo_redondo(tela, x1, y1, x2, y2, raio, **opcoes):
-    """Retangulo de cantos redondos num Canvas (aceita fill, outline, width, dash, tags). Cada canto = arco de 9
-    pontos: o smooth=True do Tk so chanfrava o canto."""
-    pontos = []
-    for cx, cy, inicio in ((x2 - raio, y1 + raio, -90), (x2 - raio, y2 - raio, 0), (x1 + raio, y2 - raio, 90),
-                           (x1 + raio, y1 + raio, 180)):
-        for passo in range(9):
-            angulo = math.radians(inicio + passo * 90 / 8)
-            pontos += (cx + raio * math.cos(angulo), cy + raio * math.sin(angulo))
-    return tela.create_polygon(pontos, **opcoes)

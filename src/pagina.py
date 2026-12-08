@@ -72,7 +72,7 @@ class Pagina:
         elif not self.pausar.is_set():
             self.pausar.set()
             self.escrever(f"F9: o robô pausa ao terminar a {self.UNIDADE} atual.")
-            self._status(f"Pausando ao fim da {self.UNIDADE}...", "aviso")
+            self._status(f"Pausando ao fim da {self.UNIDADE}…", "aviso")
 
     # ---------- status e Detalhes ----------
     def _status(self, texto, cor="suave"):
@@ -110,6 +110,10 @@ class Pagina:
             self.saida.see("end")
         else:
             self.caixa_saida.pack_forget()
+        if self.console_aberto:  # "Copiar" so serve com os Detalhes abertos
+            self.b_copiar.pack(side="left", padx=(esp(4), 0), after=self.b_console)
+        else:
+            self.b_copiar.pack_forget()
         self.b_console.configure(text="Detalhes ▾" if self.console_aberto else "Detalhes ▸")
 
     def copiar(self):
@@ -127,9 +131,18 @@ class Pagina:
             tabela.heading(chave, text=titulo, anchor=ancora)
             tabela.column(chave, width=px(largura), minwidth=px(50), anchor=ancora, stretch=estica in (None, chave))
         rolagem = self.raiz._rolagem(cartao, tabela.yview)
-        tabela.configure(yscrollcommand=rolagem.set)
+
+        def rolar(inicio, fim):  # a barra so aparece quando ha o que rolar
+            rolagem.set(inicio, fim)
+            if float(inicio) <= 0 and float(fim) >= 1:
+                rolagem.pack_forget()
+            elif not rolagem.winfo_manager():
+                rolagem.pack(side="right", fill="y", padx=(0, esp(1)), pady=esp(2), before=tabela)
+        tabela.configure(yscrollcommand=rolar)
+        # o ttk nem sempre avisa quando a tabela aparece ou cresce
+        tabela.bind("<Configure>", lambda _e: tabela.after_idle(lambda: tabela.winfo_exists() and rolar(*tabela.yview())), add="+")
         rolagem.pack(side="right", fill="y", padx=(0, esp(1)), pady=esp(2))
-        tabela.pack(side="left", fill="both", expand=True, padx=(esp(1), 0), pady=esp(1))  # margem: cantos redondos
+        tabela.pack(side="left", fill="both", expand=True, padx=esp(1), pady=esp(1))  # margem: cantos redondos
         return tabela
 
     # ---------- dica ao passar o mouse ----------

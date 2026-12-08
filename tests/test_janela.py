@@ -16,6 +16,7 @@ if TEM_TELA:
     import gui
     import gui_snac0236
     import pagina
+    import visual
 
 
 @unittest.skipUnless(TEM_TELA, "sem customtkinter/tkinterdnd2")
@@ -102,6 +103,23 @@ class Janela(unittest.TestCase):
         self.assertTrue(self.falhas)
         self.assertIn("depois do erro", p.historico)
 
+    def test_botao_pelo_teclado(self):
+        cliques = []
+        botao = visual.Botao(self.app, text="Teste", command=lambda: cliques.append(1))
+        botao.pack()
+        self.rodar()
+        self.app.tk.call("focus", "-force", str(botao))
+        self.rodar()
+        self.app.tk.call("event", "generate", str(botao), "<Return>")
+        self.app.tk.call("event", "generate", str(botao), "<space>")
+        self.assertEqual(len(cliques), 2)
+        botao.configure(state="disabled")
+        self.app.tk.call("event", "generate", str(botao), "<Return>")
+        self.assertEqual(len(cliques), 2)
+
+    def test_valor_unitario_com_duas_casas_so_na_tela(self):
+        self.assertEqual([gui_snac0236.casas(v) for v in ("10.5", "8", "1.2345", "")], ["10.50", "8.00", "1.2345", ""])
+
     def test_fechar_parado_fecha(self):
         self.app.fechar()
         self.rodar()
@@ -177,7 +195,7 @@ class Janela(unittest.TestCase):
         p.fila.put(("pausa",))
         self.rodar()
         self.assertTrue(p.pausar.is_set())
-        self.assertEqual(p.status_atual[0], "Pausando ao fim da nota...")
+        self.assertEqual(p.status_atual[0], "Pausando ao fim da nota…")
         p.pausado = True
         p.fila.put(("pausa",))  # na pausa, F9 continua
         self.rodar()

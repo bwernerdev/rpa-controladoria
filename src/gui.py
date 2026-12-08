@@ -55,6 +55,7 @@ from visual import (
     Cartao,
     Console,
     RaizTk,
+    abreviar,
     area_util,
     ativar_dpi,
     barra_titulo,
@@ -63,11 +64,10 @@ from visual import (
     dpi_da_janela,
     duracao,
     esp,
+    focavel,
     fonte,
-    icone_planilha,
     piscar_barra,
     px,
-    retangulo_redondo,
     tema_do_windows,
     tipo_mensagem,
 )
@@ -257,7 +257,7 @@ class App(RaizTk, Pagina):
         if (threads or pintando) and time.time() - self.fechando < ESPERA_FECHAR:
             pagina = self.p0236 if self.aba == "snac0236" else self
             try:
-                pagina._status("Parando o robô para fechar..." if threads else "Terminando de pintar a planilha...", "aviso")
+                pagina._status("Parando o robô para fechar…" if threads else "Terminando de pintar a planilha…", "aviso")
             except (tk.TclError, AttributeError):
                 pass
             self.after(200, self._fechar_quando_livre)
@@ -279,19 +279,20 @@ class App(RaizTk, Pagina):
 
     def _texto_versao(self):
         if self.baixando:
-            return f"v{VERSAO} · baixando a v{self.baixando}..."
+            return f"v{VERSAO} · baixando a v{self.baixando}…"
         if self.checando:
-            return f"v{VERSAO} · verificando..."
+            return f"v{VERSAO} · verificando…"
         if self.atualizacao_disponivel:
             return f"v{VERSAO} · Atualizar para v{self.atualizacao_disponivel['versao']}"
         return f"v{VERSAO} · Verificar atualizações"
 
     def _link_versao(self, rodape):
         """Versao no rodape (das duas abas): clique = verifica agora ou, com versao nova achada, oferece de novo."""
-        rotulo = tk.Label(rodape, bg=COR["fundo"], font=fonte("legenda"), cursor="hand2")
-        rotulo.bind("<Button-1>", lambda _e: self._clicou_versao())
-        rotulo.bind("<Enter>", lambda _e: rotulo.configure(fg=COR["destaque_hover"]))
-        rotulo.bind("<Leave>", lambda _e: self._pintar_links_versao())
+        rotulo = tk.Label(rodape, bg=COR["fundo"], font=fonte("legenda"), cursor="hand2", takefocus=1, pady=esp(1))
+        for tecla in ("<Button-1>", "<Return>", "<space>"):
+            rotulo.bind(tecla, lambda _e: self._clicou_versao())
+        for evento, extra in (("<Enter>", ("underline",)), ("<FocusIn>", ("underline",)), ("<Leave>", ()), ("<FocusOut>", ())):
+            rotulo.bind(evento, lambda _e, x=extra: rotulo.configure(font=fonte("legenda") + x))
         self.links_versao = [r for r in self.links_versao if r.winfo_exists()] + [rotulo]
         self._pintar_links_versao()
         return rotulo
@@ -339,7 +340,7 @@ class App(RaizTk, Pagina):
             return
         self.atualizacao_pendente = None
         notas = re.sub(r"[*#`]", "", info["notas"]).strip()
-        notas = notas if len(notas) <= 700 else notas[:700].rsplit("\n", 1)[0] + "\n..."
+        notas = notas if len(notas) <= 700 else notas[:700].rsplit("\n", 1)[0] + "\n…"
         if not self.perguntar(
                 f"Atualizar para a versão {info['versao']}?",
                 f"Você tem a {VERSAO}. O app fecha e abre de novo sozinho em alguns segundos; configurações, contas "
@@ -353,7 +354,7 @@ class App(RaizTk, Pagina):
         self._atualizar_botoes()
         self.p0236._botoes()
         self._pintar_links_versao()
-        self._andamento_atualizacao(f"Baixando a versão {info['versao']}...", 0)
+        self._andamento_atualizacao(f"Baixando a versão {info['versao']}…", 0)
         self.escrever(f"Baixando a versão {info['versao']} do GitHub...")
 
         def baixar():
@@ -369,10 +370,10 @@ class App(RaizTk, Pagina):
             self._resultado_atualizacao(*item[1:])
         elif item[0] == "baixando" and item[2]:
             fracao = min(item[1] / item[2], 1)
-            self._andamento_atualizacao(f"Baixando a versão {self.baixando}... {int(fracao * 100)}%", fracao)
+            self._andamento_atualizacao(f"Baixando a versão {self.baixando}… {int(fracao * 100)}%", fracao)
         elif item[0] == "baixado":
             self.escrever("Atualização baixada e conferida. O app vai fechar e abrir de novo na versão nova.")
-            self._andamento_atualizacao("Instalando a atualização: o app fecha e abre de novo sozinho...", 1)
+            self._andamento_atualizacao("Instalando a atualização: o app fecha e abre de novo sozinho…", 1)
             self.update()
             aplicar_atualizacao(item[1], pasta_base())
             self.after(500, self.destroy)
@@ -404,7 +405,7 @@ class App(RaizTk, Pagina):
             for rotulo in self.links_versao:
                 if rotulo.winfo_exists():
                     rotulo.configure(text=f"v{VERSAO} · baixando a v{self.baixando}"
-                                     + (f" ({int(fracao * 100)}%)" if fracao else "..."))
+                                     + (f" ({int(fracao * 100)}%)" if fracao else "…"))
 
     def _restaurar_barras(self):
         try:
@@ -448,17 +449,19 @@ class App(RaizTk, Pagina):
         estilo = ttk.Style(self)
         estilo.theme_use("clam")
         estilo.configure(".", font=fonte("corpo"), background=COR["fundo"], foreground=COR["texto"])
-        estilo.configure("Treeview", font=fonte("corpo"), rowheight=px(26), background=COR["cartao"], fieldbackground=COR["cartao"],
+        estilo.configure("Treeview", font=fonte("corpo"), rowheight=px(24), background=COR["cartao"], fieldbackground=COR["cartao"],
                          foreground=COR["texto"], borderwidth=0, lightcolor=COR["cartao"], darkcolor=COR["cartao"],
                          bordercolor=COR["cartao"])
-        estilo.configure("Treeview.Heading", font=fonte("pequeno"), background=COR["cartao"], foreground=COR["suave"],
-                         relief="flat", padding=(px(8), px(6)), borderwidth=0, lightcolor=COR["cartao"], darkcolor=COR["borda"],
-                         bordercolor=COR["borda"])
-        estilo.map("Treeview.Heading", background=[("active", COR["cinza_fundo"])])
+        estilo.configure("Treeview.Heading", font=fonte("pequeno", forte=True), background=COR["cinza_fundo"],
+                         foreground=COR["texto"], relief="flat", padding=(px(8), px(4)), borderwidth=0,
+                         lightcolor=COR["cinza_fundo"], darkcolor=COR["borda"], bordercolor=COR["borda"])
+        estilo.map("Treeview.Heading", background=[("active", COR["cinza_fundo"])])  # o cabecalho nao e clicavel
+        estilo.configure("Treeview.Cell", padding=(px(8), 0))
         estilo.map("Treeview", background=[("selected", COR["azul_fundo"])], foreground=[("selected", COR["texto"])])
         estilo.configure("TCheckbutton", background=COR["fundo"], foreground=COR["texto"], font=fonte("pequeno"),
                          indicatorbackground=COR["cartao"], indicatorforeground=COR["destaque"],
-                         upperbordercolor=COR["borda_forte"], lowerbordercolor=COR["borda_forte"], focusthickness=0)
+                         upperbordercolor=COR["borda_forte"], lowerbordercolor=COR["borda_forte"], focusthickness=px(1),
+                         focuscolor=COR["destaque"])
         estilo.map("TCheckbutton", background=[("active", COR["fundo"])],
                    indicatorbackground=[("selected", COR["cartao"]), ("active", COR["cinza_fundo"])])
         self._caixa_de_marcar(estilo)
@@ -504,7 +507,7 @@ class App(RaizTk, Pagina):
     def _campo(self, pai, variavel, largura=56, **opcoes):
         """Campo de texto de cantos redondos (CTkEntry; v1.13.3), borda azul com o cursor dentro. O foco fica no
         tk.Entry de dentro (`campo._entry`); bind e focus_set do CTkEntry ja vao para ele."""
-        campo = ctk.CTkEntry(pai, textvariable=variavel, width=px(largura), height=px(30), corner_radius=px(6),
+        campo = ctk.CTkEntry(pai, textvariable=variavel, width=px(largura), height=px(30), corner_radius=px(3),
                              border_width=1, fg_color=COR["cartao"], border_color=COR["borda_forte"],
                              text_color=COR["texto"], font=fonte("corpo"), justify="center", **opcoes)
         campo.bind("<FocusIn>", lambda _e: campo.configure(border_color=COR["destaque"]), add="+")
@@ -516,18 +519,22 @@ class App(RaizTk, Pagina):
         return ctk.CTkScrollbar(pai, orientation="vertical", command=comando, width=px(12), corner_radius=px(6),
                                 fg_color=COR["cartao"], button_color=COR["borda_forte"], button_hover_color=COR["suave"])
 
-    def _link(self, pai, texto, comando, cor="destaque", bg=None):
-        """Texto clicavel (sem borda de botao)."""
+    def _link(self, pai, texto, comando, cor="suave", bg=None):
+        """Texto clicavel (sem borda de botao): sublinha no mouse e no foco; Tab chega, Enter ou Espaco clicam."""
         rotulo = tk.Label(pai, text=texto, bg=bg or COR["fundo"], fg=COR[cor], font=fonte("pequeno"), cursor="hand2",
-                          takefocus=1)
-        rotulo.bind("<Button-1>", lambda _e: comando())
-        # teclado (v1.14.0): o Tab chega no link, Enter ou Espaco clicam e o foco sublinha o texto
-        for tecla in ("<Return>", "<space>"):
-            rotulo.bind(tecla, lambda _e: comando())
-        rotulo.bind("<FocusIn>", lambda _e: rotulo.configure(font=fonte("pequeno") + ("underline",)))
-        rotulo.bind("<FocusOut>", lambda _e: rotulo.configure(font=fonte("pequeno")))
-        rotulo.bind("<Enter>", lambda _e: rotulo.configure(fg=COR["destaque_hover"] if cor == "destaque" else COR["texto"]))
-        rotulo.bind("<Leave>", lambda _e: rotulo.configure(fg=COR[cor]))
+                          takefocus=1, pady=esp(1), disabledforeground=COR["desativado"])
+
+        def clicar(_evento):
+            if str(rotulo["state"]) != "disabled":
+                comando()
+
+        def realce(sim):
+            if str(rotulo["state"]) != "disabled":
+                rotulo.configure(font=fonte("pequeno") + (("underline",) if sim else ()), fg=COR["texto" if sim else cor])
+        for tecla in ("<Button-1>", "<Return>", "<space>"):
+            rotulo.bind(tecla, clicar)
+        for evento, sim in (("<Enter>", True), ("<FocusIn>", True), ("<Leave>", False), ("<FocusOut>", False)):
+            rotulo.bind(evento, lambda _e, s=sim: realce(s))
         return rotulo
 
     def _montar(self):
@@ -567,6 +574,11 @@ class App(RaizTk, Pagina):
                 parte.bind("<Button-1>", lambda _e, c=chave: self.trocar_aba(c))
                 parte.bind("<Enter>", lambda _e, c=chave: self._pintar_abas(sobre=c))
                 parte.bind("<Leave>", lambda _e: self._pintar_abas())
+            aba.configure(takefocus=1)
+            for tecla in ("<Return>", "<space>"):
+                aba.bind(tecla, lambda _e, c=chave: self.trocar_aba(c))
+            aba.bind("<FocusIn>", lambda _e, c=chave: self._pintar_abas(foco=c))
+            aba.bind("<FocusOut>", lambda _e: self._pintar_abas())
             self.abas[chave] = (rotulo_codigo, rotulo_nome, traco)
         tk.Frame(self, bg=COR["borda"], height=1).pack(fill="x")
 
@@ -589,7 +601,7 @@ class App(RaizTk, Pagina):
         self.paginas["snac0234"] = corpo
 
         # planilha: area grande de arrastar ate carregar; depois, cartao compacto
-        self.zona = Cartao(corpo, borda=COR["borda_forte"])
+        self.zona = Cartao(corpo)
         self.zona.pack(fill="x")
         if DND_FILES:
             self.zona.drop_target_register(DND_FILES)
@@ -633,8 +645,14 @@ class App(RaizTk, Pagina):
             rotulo = tk.Label(filtros, text=titulo, bg=COR["fundo"], fg=COR["suave"], font=fonte("pequeno"), cursor="hand2",
                               padx=esp(3), pady=esp(1))
             rotulo.pack(side="left", padx=(0, esp(1)))
-            rotulo.bind("<Button-1>", lambda _e, c=chave: self.filtrar(c))
+            rotulo.configure(takefocus=1)
+            for tecla in ("<Button-1>", "<Return>", "<space>"):
+                rotulo.bind(tecla, lambda _e, c=chave: self.filtrar(c))
+            for evento, sim in (("<Enter>", True), ("<FocusIn>", True), ("<Leave>", False), ("<FocusOut>", False)):
+                rotulo.bind(evento, lambda _e, r=rotulo, c=chave, s=sim: r.configure(
+                    font=fonte("pequeno", forte=c == self.filtro) + (("underline",) if s else ())))
             self.botoes_filtro[chave] = (rotulo, titulo)
+        self.filtros_visiveis = None
 
         rodape = tk.Frame(corpo, bg=COR["fundo"])
         rodape.pack(side="bottom", fill="x", pady=(esp(2), 0))
@@ -664,6 +682,13 @@ class App(RaizTk, Pagina):
         self.status.grid(row=0, column=0, sticky="w")
         # tempo previsto antes de iniciar (usuario, 09/11/2026); durante a execucao o painel mostra o restante
         self.previsao = tk.Label(progresso, text="", bg=COR["fundo"], fg=COR["texto"], font=fonte("pequeno", forte=True), anchor="e")
+
+        def quebrar(_evento=None):
+            livre = progresso.winfo_width() - (self.previsao.winfo_reqwidth() + px(16)
+                                               if self.previsao.winfo_manager() else 0)
+            self.status.configure(wraplength=max(livre, px(200)), justify="left")
+        progresso.bind("<Configure>", quebrar)
+        self.previsao.bind("<Configure>", quebrar)
         self.barra = BarraFina(progresso)
         self.barra.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(esp(2), 0))
         self.barra.grid_remove()  # aparece com a planilha (`_arrumar_andamento`)
@@ -673,7 +698,7 @@ class App(RaizTk, Pagina):
         # so o Status estica (v1.13.3; usuario, 10/11/2026: com todas esticando, as colunas ficavam espalhadas)
         self.tabela = self._montar_tabela(cartao, (
             ("linha", "Linha", 64, "center"), ("item", "Item", 130, "w"), ("custo", "C/Custo", 110, "w"),
-            ("conta", "Conta", 110, "w"), ("quantidade", "Quantidade", 100, "center"), ("status", "Status", 180, "w")),
+            ("conta", "Conta", 110, "w"), ("quantidade", "Quantidade", 100, "e"), ("status", "Status", 180, "w")),
             estica="status")
         # ordem importa: tags configuradas depois tem prioridade (o fundo do estado vence o da zebra)
         self.tabela.tag_configure("par", background=COR["zebra"])
@@ -692,12 +717,13 @@ class App(RaizTk, Pagina):
         self.paginas["snac0236"] = pagina
         self.p0236.montar(pagina)
 
-    def _pintar_abas(self, sobre=None):
+    def _pintar_abas(self, sobre=None, foco=None):
         for chave, (codigo, nome, traco) in self.abas.items():
             ativa = chave == self.aba
             codigo.configure(fg=COR["texto"] if ativa or chave == sobre else COR["suave"])
             nome.configure(fg=COR["texto"] if ativa or chave == sobre else COR["suave"])
-            traco.configure(bg=COR["destaque"] if ativa else (COR["borda_forte"] if chave == sobre else COR["fundo"]))
+            traco.configure(bg=COR["texto"] if chave == foco else COR["destaque"] if ativa
+                            else COR["borda_forte"] if chave == sobre else COR["fundo"])
 
     def _mostrar_aba(self):
         for chave, pagina in self.paginas.items():
@@ -731,62 +757,46 @@ class App(RaizTk, Pagina):
             self.salvar_config()
 
     def _zona_vazia(self, zona, titulo, colunas, escolher, abrir, chave_ultima):
-        """Sem planilha: a zona ocupa o lugar da tabela, com borda tracejada (realce no mouse), botao Escolher planilha,
-        atalho para a ultima planilha (`chave_ultima` no config.json) e as colunas exigidas."""
-        zona.configure(cursor="", highlightthickness=0)
-        tela = tk.Canvas(zona, bg=COR["fundo"], highlightthickness=0, cursor="hand2")
-        tela.pack(fill="both", expand=True)
-        centro = tk.Frame(tela, bg=COR["cartao"])
-        janela = tela.create_window(0, 0, window=centro, anchor="center")
-        borda = {"cor": COR["tracejado"]}
+        """Sem planilha: o cartao ocupa o lugar da tabela, alinhado a esquerda: titulo, Escolher planilha, a ultima
+        planilha (`chave_ultima` no config.json) e as colunas exigidas desenhadas como o cabecalho do Excel."""
+        zona.configure(cursor="", highlightbackground=COR["borda"], highlightthickness=1)
+        corpo = tk.Frame(zona, bg=COR["cartao"])
+        corpo.pack(fill="both", expand=True, padx=esp(6), pady=esp(6))
 
-        def desenhar_borda(_evento=None):
-            largura, altura = tela.winfo_width(), tela.winfo_height()
-            tela.delete("borda")
-            retangulo_redondo(tela, px(1), px(1), largura - px(1) - 1, altura - px(1) - 1, px(10), fill=COR["cartao"],
-                              outline=borda["cor"], width=px(2), dash=(px(6), px(4)), tags="borda")
-            tela.tag_lower("borda")
-            tela.coords(janela, largura / 2, altura / 2)
-
-        def realce(cor):
-            borda["cor"] = cor
-            tela.itemconfigure("borda", outline=cor)
-        tela.bind("<Configure>", desenhar_borda)
-        imagem = icone_planilha(px(40), COR["suave"], COR["cartao"])
-        icone = tk.Label(centro, image=imagem, bg=COR["cartao"], cursor="hand2")
-        icone.image = imagem
-        icone.pack()
-        rotulo = tk.Label(centro, text=titulo, bg=COR["cartao"], fg=COR["texto"], font=fonte("subtitulo", forte=True), cursor="hand2")
-        rotulo.pack(pady=(esp(1), 0))
-        sub = tk.Label(centro, text="ou escolha o arquivo (.xlsx)  ·  Ctrl+O", bg=COR["cartao"], fg=COR["suave"], font=fonte("pequeno"),
-                       cursor="hand2")
-        sub.pack()
-        Botao(centro, text="Escolher planilha", style="Primario.TButton", command=escolher).pack(pady=(esp(4), 0))
+        def texto(conteudo, letra, cor="texto", cima=0):
+            tk.Label(corpo, text=conteudo, bg=COR["cartao"], fg=COR[cor], font=letra, anchor="w").pack(
+                anchor="w", pady=(cima, 0))
+        texto(titulo, fonte("titulo", forte=True))
+        texto("Arraste o arquivo .xlsx para a janela ou escolha (Ctrl+O).", fonte("pequeno"), "suave", esp(1))
+        Botao(corpo, text="Escolher planilha", style="Primario.TButton", command=escolher).pack(anchor="w", pady=(esp(4), 0))
         ultima = self._ultima_planilha(chave_ultima)
         if ultima:
             quando = time.strftime("%d/%m %H:%M", time.localtime(Path(ultima).stat().st_mtime))
-            self._link(centro, f"Abrir a última: {Path(ultima).name}  ·  alterada em {quando}", lambda: abrir(ultima),
-                       bg=COR["cartao"]).pack(pady=(esp(3), 0))
-        tk.Label(centro, text="Colunas da planilha: " + "  ·  ".join(colunas), bg=COR["cartao"], fg=COR["suave"],
-                 font=fonte("legenda"), wraplength=px(560), justify="center").pack(pady=(esp(4), 0))
-        for parte in (tela, icone, rotulo, sub):
-            parte.bind("<Button-1>", lambda _e: escolher())
-        for parte in (tela, centro, icone, rotulo, sub):
-            parte.bind("<Enter>", lambda _e: realce(COR["destaque"]), add="+")
-            parte.bind("<Leave>", lambda _e: realce(COR["tracejado"]), add="+")
-            if DND_FILES:
+            self._link(corpo, f"Abrir a última: {abreviar(Path(ultima).name)} (alterada em {quando})", lambda: abrir(ultima),
+                       bg=COR["cartao"]).pack(anchor="w", pady=(esp(2), 0))
+        texto("Colunas da planilha", fonte("pequeno"), "suave", esp(6))
+        grade = tk.Frame(corpo, bg=COR["borda"])  # o fundo aparece como as linhas entre as celulas
+        grade.pack(anchor="w", pady=(esp(1), 0))
+        for indice, coluna in enumerate(colunas):
+            linha, posicao = divmod(indice, 4)
+            tk.Label(grade, text=coluna, bg=COR["cinza_fundo"], fg=COR["texto"], font=fonte("pequeno"), anchor="w",
+                     padx=esp(2), pady=esp(1)).grid(row=linha, column=posicao, sticky="nsew",
+                                                    padx=(0 if posicao else 1, 1), pady=(0 if linha else 1, 1))
+        if DND_FILES:
+            for parte in (corpo, grade, *corpo.winfo_children(), *grade.winfo_children()):
                 parte.drop_target_register(DND_FILES)
                 parte.dnd_bind("<<Drop>>", self._soltou)
 
     def _arrumar_andamento(self):
-        """Barra so com planilha carregada ou com atualizacao baixando (usuario, 10/11/2026: na tela vazia a barra
-        vazia so ocupava lugar). O status aparece sempre que tiver texto (erros, download)."""
-        com_andamento = bool(self.caminho_atual or self.baixando)
-        self.barra.grid() if com_andamento else self.barra.grid_remove()
-        self.status.grid() if com_andamento or self.status_atual[0] else self.status.grid_remove()
+        """Barra so durante a execucao ou a atualizacao (parada so ocupava lugar). O status aparece sempre que tiver
+        texto (erros, download)."""
+        com_planilha = bool(self.caminho_atual or self.baixando)
+        self.barra.grid() if self.execucao or self.baixando else self.barra.grid_remove()
+        com_texto = com_planilha or self.status_atual[0]
+        self.status.grid() if com_texto else self.status.grid_remove()
         # sem nada a mostrar, sem as margens dos blocos vazios: a zona desce ate o rodape
-        self.progresso.pack_configure(pady=(esp(3), 0) if com_andamento or self.status_atual[0] else 0)
-        self.botoes.pack_configure(pady=(esp(3), esp(3)) if com_andamento else (0, esp(3)))
+        self.progresso.pack_configure(pady=(esp(3), 0) if com_texto else 0)
+        self.botoes.pack_configure(pady=(esp(3), esp(3)) if com_planilha else (0, esp(3)))
 
     def _arrumar_vazia(self):
         """SNAC0234 sem planilha: so a zona (grande), sem filtros nem tabela vazia."""
@@ -809,7 +819,7 @@ class App(RaizTk, Pagina):
         self.b_recarregar = None
         self._arrumar_vazia()
         if not self.caminho_atual:
-            self._zona_vazia(self.zona, "Arraste a planilha da SNAC0234 aqui", ("Item", "C/Custo", "Conta", "Quantidade"),
+            self._zona_vazia(self.zona, "Abra a planilha da SNAC0234", ("Item", "C/Custo", "Conta", "Quantidade"),
                              self.escolher, self.carregar, "ultima_0234")
             return
         self.zona.configure(cursor="", highlightbackground=COR["borda"], highlightthickness=1)
@@ -818,32 +828,28 @@ class App(RaizTk, Pagina):
         self.zona.unbind("<Leave>")
         acoes = tk.Frame(self.zona, bg=COR["cartao"])
         acoes.pack(side="right", padx=esp(4))
-        self.b_recarregar = self._link(acoes, "Recarregar", self.recarregar, bg=COR["cartao"])
+        self.b_recarregar = self._link(acoes, "Recarregar", self.recarregar, cor="texto", bg=COR["cartao"])
         self.b_recarregar.pack(side="right")
-        self._link(acoes, "Trocar planilha", self.escolher, bg=COR["cartao"]).pack(side="right", padx=(0, esp(4)))
-        imagem = icone_planilha(px(30), COR["ok"], COR["cartao"])
-        icone = tk.Label(self.zona, image=imagem, bg=COR["cartao"])
-        icone.image = imagem
-        icone.pack(side="left", padx=(esp(4), esp(3)))
+        self.b_trocar = self._link(acoes, "Trocar planilha", self.escolher, cor="texto", bg=COR["cartao"])
+        self.b_trocar.pack(side="right", padx=(0, esp(4)))
         textos = tk.Frame(self.zona, bg=COR["cartao"])
-        textos.pack(side="left", fill="x", expand=True, pady=esp(2))
+        textos.pack(side="left", fill="x", expand=True, padx=esp(3), pady=esp(2))
         caminho = Path(self.caminho_atual)
-        tk.Label(textos, text=caminho.name, bg=COR["cartao"], fg=COR["texto"], font=fonte("corpo", forte=True),
-                 anchor="w").pack(fill="x")
-        linha = tk.Frame(textos, bg=COR["cartao"])
-        linha.pack(fill="x")
+        tk.Label(textos, text=abreviar(caminho.name), bg=COR["cartao"], fg=COR["texto"],
+                 font=fonte("corpo", forte=True)).pack(side="left")
         partes = []
+        if self.resumo:
+            linhas, com_conta, _erros = self.resumo
+            partes = [qtd(linhas, "linha", "linhas"), f"{com_conta} com conta"]
         try:
             partes.append(f"salva em {time.strftime('%d/%m %H:%M', time.localtime(caminho.stat().st_mtime))}")
         except OSError:
             pass
-        if self.resumo:
-            linhas, com_conta, _erros = self.resumo
-            partes[:0] = [f"{linhas} linhas", f"{com_conta} com conta"]
-        tk.Label(linha, text="  ·  ".join(partes), bg=COR["cartao"], fg=COR["suave"], font=fonte("pequeno"), anchor="w").pack(side="left")
+        tk.Label(textos, text=", ".join(partes), bg=COR["cartao"], fg=COR["suave"], font=fonte("pequeno")).pack(
+            side="left", padx=(esp(3), 0))
         if self.resumo and self.resumo[2]:
-            tk.Label(linha, text=f"  ·  {qtd(self.resumo[2], 'erro', 'erros')} na planilha", bg=COR["cartao"], fg=COR["erro"],
-                     font=fonte("pequeno")).pack(side="left")
+            tk.Label(textos, text=f"{qtd(self.resumo[2], 'erro', 'erros')} na planilha", bg=COR["cartao"], fg=COR["erro"],
+                     font=fonte("pequeno", forte=True)).pack(side="left", padx=(esp(3), 0))
 
     def _tags(self, linha, nome):
         """Zebra so nas linhas sem fundo proprio: no Treeview a cor de fundo da zebra venceria a do estado. Concluida =
@@ -900,6 +906,7 @@ class App(RaizTk, Pagina):
         self._contar_filtros()
 
     def _contar_filtros(self):
+        visiveis = []
         for chave, estados in ((c, e) for c, _, e in FILTROS):
             rotulo, titulo = self.botoes_filtro[chave]
             total = len(self.registros) if estados is None else sum(
@@ -908,6 +915,14 @@ class App(RaizTk, Pagina):
             rotulo.configure(text=f"{titulo}  {total}", bg=COR["azul_fundo"] if ativo else COR["fundo"],
                              fg=COR["destaque"] if ativo else (COR["erro"] if chave == "erros" and total else COR["suave"]),
                              font=fonte("pequeno", forte=ativo))
+            if estados is None or total or ativo:
+                visiveis.append(rotulo)
+        if visiveis != self.filtros_visiveis:  # filtro zerado some
+            self.filtros_visiveis = visiveis
+            for rotulo, _ in self.botoes_filtro.values():
+                rotulo.pack_forget()
+            for rotulo in visiveis:
+                rotulo.pack(side="left", padx=(0, esp(1)))
 
     def _dica_conta(self, evento):
         """Ao passar o mouse na Conta trocada, mostra a conta que estava na planilha."""
@@ -917,14 +932,6 @@ class App(RaizTk, Pagina):
             return
         texto = f"Na planilha: {self.trocas[linha]}. Trocada pela conta que o SRP informou como correta."
         self._mostrar_dica(evento, texto)
-
-    # ---------- console (o resto vem da Pagina) ----------
-    def _mostrar_console(self):
-        super()._mostrar_console()
-        if self.console_aberto:  # na SNAC0234 o "Copiar" do rodape so aparece com os Detalhes abertos
-            self.b_copiar.pack(side="left", padx=(esp(4), 0), after=self.b_console)
-        else:
-            self.b_copiar.pack_forget()
 
     # ---------- opcoes ----------
     def abrir_opcoes(self):
@@ -968,11 +975,13 @@ class App(RaizTk, Pagina):
                                          text_color=COR["texto"], text_color_disabled=COR["suave"],
                                          dynamic_resizing=False, width=px(300), state="disabled" if ocupado else "normal")
         seletor.set(TEMAS[self.tema_escolhido])
+        for parte in seletor._buttons_dict.values():
+            focavel(parte)
         seletor.pack(anchor="w", pady=(esp(2), 0))
         nota("Troque o tema depois do preenchimento (ele refaz a janela)." if ocupado
              else "Automático segue o modo de cor do Windows.")
 
-        titulo("SNAC0234  ·  Requisição Suprimento")
+        titulo("Requisição Suprimento (SNAC0234)")
         ttk.Checkbutton(corpo, text="Conferir a quantidade na tela (OCR)", variable=self.conferir).pack(anchor="w", pady=(esp(2), 0))
         so_inteiro = (janela.register(lambda novo: novo == "" or (novo.isdigit() and len(novo) <= 4)), "%P")
         so_decimal = (janela.register(lambda novo: re.fullmatch(r"\d{0,1}([.,]\d{0,2})?", novo) is not None), "%P")
@@ -991,7 +1000,7 @@ class App(RaizTk, Pagina):
             tk.Label(grade, text=ajuda, bg=COR["fundo"], fg=COR["suave"], font=fonte("legenda"), anchor="w").grid(
                 row=indice, column=2, sticky="w", pady=(esp(2), 0))
 
-        titulo("SNAC0236  ·  Documento Recebimento")
+        titulo("Documento Recebimento (SNAC0236)")
         ttk.Checkbutton(corpo, text="Passo a passo (0,5 s entre ações)", variable=self.p0236.passo_a_passo).pack(
             anchor="w", pady=(esp(2), 0))
         nota("A quantidade de NFs a lançar fica na própria aba (vale para cada execução).")
@@ -1039,7 +1048,7 @@ class App(RaizTk, Pagina):
         if pausa:
             linha = self.execucao.get("linha")
             r = next((r for r in self.registros if r["linha"] == linha), None)
-            self.pausa_titulo.configure(text=f"Pausado na linha {linha}" + (f"  ·  item {r['item']}" if r else ""))
+            self.pausa_titulo.configure(text=f"Pausado na linha {linha}" + (f", item {r['item']}" if r else ""))
             srp = self.srp_por_linha.get(linha)
             if srp:
                 self.pausa_srp.configure(text=f"SRP: “{srp}”")
@@ -1060,8 +1069,8 @@ class App(RaizTk, Pagina):
         linha = e.get("linha")
         r = next((r for r in self.registros if r["linha"] == linha), None)
         if r:
-            self.painel_linha.configure(text=f"Linha {linha}   ·   {e['feitas'] + 1 if e['feitas'] < e['total'] else e['total']} de {e['total']}")
-            self.painel_detalhe.configure(text=f"Item {r['item']}  ·  C/Custo {r['custo']}  ·  Conta {r['conta'] or '—'}  ·  "
+            self.painel_linha.configure(text=f"Linha {linha} ({e['feitas'] + 1 if e['feitas'] < e['total'] else e['total']} de {e['total']})")
+            self.painel_detalhe.configure(text=f"Item {r['item']}, C/Custo {r['custo']}, Conta {r['conta'] or '—'}, "
                                                f"Quantidade {r['quantidade']}")
         else:
             self.painel_linha.configure(text="Preparando…")
@@ -1073,7 +1082,7 @@ class App(RaizTk, Pagina):
             texto = f"~{max(1, round(resta / 60))} min restantes" if resta >= 90 else f"~{max(5, round(resta / 5) * 5)} s restantes"
         else:
             texto = "calculando o tempo restante…" if faltam else "terminando…"
-        self.painel_resta.configure(text=texto + (f"  ·  {qtd(e['pausas'], 'pausa', 'pausas')}" if e["pausas"] else ""))
+        self.painel_resta.configure(text=texto + (f", {qtd(e['pausas'], 'pausa', 'pausas')}" if e["pausas"] else ""))
 
     def _registrar_estado_execucao(self, linha, nome, anterior):
         e = self.execucao
@@ -1097,6 +1106,7 @@ class App(RaizTk, Pagina):
 
     def _resumo_final(self):
         e, self.execucao = self.execucao, None
+        self._arrumar_andamento()
         self._mostrar_avisos()
         if not e:
             return
@@ -1180,7 +1190,7 @@ class App(RaizTk, Pagina):
                 return
             segundos = linhas * SEG_LINHA
             termino = time.strftime("%H:%M", time.localtime(time.time() + segundos))
-            self.previsao.configure(text=f"{qtd(linhas, 'linha', 'linhas')}  ·  {texto_duracao(segundos)}  ·  término ~{termino} (sem pausas)")
+            self.previsao.configure(text=f"{qtd(linhas, 'linha', 'linhas')}, {texto_duracao(segundos)}, término ~{termino} (sem pausas)")
             if not self.previsao.winfo_manager():
                 self.previsao.grid(row=0, column=1, sticky="ne", padx=(esp(4), 0))
         except (tk.TclError, AttributeError):
@@ -1283,7 +1293,7 @@ class App(RaizTk, Pagina):
             except tk.TclError:  # linha escondida pelo filtro
                 pass
         if nome == "executando":
-            self._status(f"Preenchendo linha {linha}...", "destaque")
+            self._status(f"Preenchendo linha {linha}…", "destaque")
         elif nome == "pausado":
             self._status(f"Pausado na linha {linha}: corrija no SRP e clique em Continuar", "aviso")
             self.bell()
@@ -1323,6 +1333,8 @@ class App(RaizTk, Pagina):
             visiveis = ()
         if visiveis != self.botoes_visiveis:
             self.botoes_visiveis = visiveis
+            if self.ocupado:
+                self.focus_set()  # uma tecla do robo nunca aciona um botao do app
             for botao in (self.b_iniciar, self.b_continuar, self.b_simular, self.b_parar):
                 botao.pack_forget()
             esquerda = [b for b in visiveis if b is not self.b_parar]
@@ -1330,10 +1342,11 @@ class App(RaizTk, Pagina):
                 botao.pack(side="left", padx=(esp(2) if indice else 0, 0))
             if self.b_parar in visiveis:
                 self.b_parar.pack(side="right")
-        self.b_continuar_faixa.configure(text="Continuar (corrigido no SRP)")
         self._atualizar_previsao()
-        if self.b_recarregar:
-            self.b_recarregar.configure(state="disabled" if self.ocupado else "normal", disabledforeground=COR["desativado"])
+        for link in (self.b_recarregar, getattr(self, "b_trocar", None)):
+            if link and link.winfo_exists():
+                link.configure(state="disabled" if self.ocupado else "normal", cursor="" if self.ocupado else "hand2")
+        self._arrumar_andamento()
 
     def continuar(self):
         """Durante uma pausa, libera o robo; depois de uma interrupcao, retoma pelas linhas nao concluidas."""
@@ -1427,7 +1440,7 @@ class App(RaizTk, Pagina):
             self.registros = registros
             self.originais = [dict(r) for r in registros]
             self.barra.configure(maximum=len(registros))
-            self._status("Pronta para preencher", "ok")
+            self._status("Pronta para preencher", "suave")
             feitas, quando = ler_progresso(self.originais)
             if feitas:
                 for linha in sorted(feitas):
@@ -1461,7 +1474,7 @@ class App(RaizTk, Pagina):
                 if recusadas:
                     self._status(f"{qtd(len(recusadas), 'conta que o SRP já recusou', 'contas que o SRP já recusou')}: veja o aviso", "aviso")
                 else:
-                    self._status(f"Pronta para preencher ({qtd(len(aceitas), 'conta sugerida aceita', 'contas sugeridas aceitas')})", "ok")
+                    self._status(f"Pronta para preencher ({qtd(len(aceitas), 'conta sugerida aceita', 'contas sugeridas aceitas')})", "suave")
         self.filtrar("todas")
         self._atualizar_botoes()
 
@@ -1476,10 +1489,10 @@ class App(RaizTk, Pagina):
         marcadas = {linha for linha, *_ in suspeitas}
         escolha = set()
         margem = esp(4)
-        tk.Label(janela, text=f"{len(suspeitas)} linha(s) com uma Conta que o SRP já recusou para o mesmo Item e C/Custo",
+        tk.Label(janela, text=f"{qtd(len(suspeitas), 'linha', 'linhas')} com uma Conta que o SRP já recusou para o mesmo Item e C/Custo",
                  bg=COR["fundo"], fg=COR["texto"], font=fonte("subtitulo", forte=True), anchor="w").pack(fill="x", padx=margem,
                                                                                                pady=(margem, esp(0.5)))
-        tk.Label(janela, text="Clique numa linha para marcar ou desmarcar. As marcadas usam a conta que o SRP informou "
+        tk.Label(janela, text="Clique numa linha (ou use as setas e Espaço) para marcar ou desmarcar. As marcadas usam a conta que o SRP informou "
                               "como correta; as outras ficam como estão e o robô pausa nelas. A planilha no Excel não muda.",
                  bg=COR["fundo"], fg=COR["suave"], font=fonte("pequeno"), anchor="w", justify="left",
                  wraplength=px(560)).pack(fill="x", padx=margem, pady=(0, esp(3)))
@@ -1499,8 +1512,7 @@ class App(RaizTk, Pagina):
             rolagem.pack(side="right", fill="y", padx=(0, esp(1)), pady=esp(2))
         tabela.pack(fill="both", expand=True, padx=esp(1), pady=esp(1))
 
-        def alternar(evento):
-            iid = tabela.identify_row(evento.y)
+        def alternar(iid):
             if iid:
                 marcadas.symmetric_difference_update({int(iid)})
                 tabela.set(iid, "usar", "✓" if int(iid) in marcadas else "")
@@ -1508,7 +1520,8 @@ class App(RaizTk, Pagina):
         def usar():
             escolha.update(marcadas)
             janela.destroy()
-        tabela.bind("<Button-1>", alternar)
+        tabela.bind("<Button-1>", lambda e: alternar(tabela.identify_row(e.y)))
+        tabela.bind("<space>", lambda _e: alternar(tabela.focus()))
         botoes = tk.Frame(janela, bg=COR["fundo"])
         botoes.pack(fill="x", padx=margem, pady=margem)
         Botao(botoes, text="Usar as marcadas", style="Primario.TButton", command=usar).pack(side="right")
@@ -1518,6 +1531,8 @@ class App(RaizTk, Pagina):
         janela.bind("<Escape>", lambda _e: janela.destroy())
         barra_titulo(janela)  # ja faz o update_idletasks
         janela.focus_force()
+        tabela.focus_set()
+        tabela.focus(str(suspeitas[0][0]))
         janela.geometry(f"+{self.winfo_rootx() + max((self.winfo_width() - janela.winfo_width()) // 2, 0)}"
                         f"+{self.winfo_rooty() + px(80)}")
         janela.grab_set()
@@ -1592,7 +1607,7 @@ class App(RaizTk, Pagina):
             for r in registros:
                 self._estado_linha(r["linha"], "pendente")
         self.barra.configure(value=self.concluidas, maximum=len(self.registros))
-        self._status("Iniciando...", "destaque")
+        self._status("Iniciando…", "destaque")
         self.contagem(self, "Clique no campo Item no SRP")
         self.ocupado = True
         self.pausar.clear()

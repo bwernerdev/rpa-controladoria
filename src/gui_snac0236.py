@@ -30,6 +30,12 @@ from visual import COR, esp, fonte, px
 PAUSA_TECLAS = 0.25  # s entre teclas na SNAC0236 (fixo; o passo a passo soma o `intervalo` antes de cada acao)
 
 
+def casas(valor):
+    """So na tela: pelo menos 2 casas, para a coluna alinhar (o robo digita o valor da planilha como esta)."""
+    inteiro, _, decimais = str(valor).partition(".")
+    return f"{inteiro}.{decimais.ljust(2, '0')}" if inteiro else str(valor)
+
+
 class Pagina0236(Pagina):
     TELA = "SNAC0236"
     CHAVE_CONSOLE = "console_0236"
@@ -71,7 +77,7 @@ class Pagina0236(Pagina):
 
     # ---------- montagem ----------
     def montar(self, pai):
-        self.zona = visual.Cartao(pai, borda=COR["borda_forte"])
+        self.zona = visual.Cartao(pai)
         self.zona.pack(fill="x")
         if visual.DND_FILES:
             self.zona.drop_target_register(visual.DND_FILES)
@@ -102,7 +108,7 @@ class Pagina0236(Pagina):
         rodape.pack(side="bottom", fill="x", pady=(esp(2), 0))
         self.b_console = self.app._link(rodape, "", self.alternar_console)
         self.b_console.pack(side="left")
-        self.app._link(rodape, "Copiar detalhes", self.copiar).pack(side="left", padx=(esp(4), 0))
+        self.b_copiar = self.app._link(rodape, "Copiar", self.copiar)
         self.app._link(rodape, "Abrir pasta de logs", lambda: __import__("os").startfile(pasta_logs())).pack(
             side="left", padx=(esp(4), 0))
         self.app._link(rodape, "Conferir com os logs", self.conferir).pack(side="left", padx=(esp(4), 0))
@@ -125,7 +131,7 @@ class Pagina0236(Pagina):
         self.b_continuar = visual.Botao(botoes, text="Continuar", style="Primario.TButton",
                                       command=self.continuar)
         self.botoes_visiveis = None
-        opcoes = tk.Frame(barra, bg=COR["fundo"])
+        opcoes = self.opcoes_barra = tk.Frame(barra, bg=COR["fundo"])
         self.c_passo = ttk.Checkbutton(opcoes, text="Passo a passo (0,5 s entre ações)", variable=self.passo_a_passo)
         self.c_passo.pack(side="left")
         # quantidade de NFs a lancar: so digitos (ate 4); vazio = todas (escrito em cinza dentro do campo). A linha do
@@ -156,6 +162,8 @@ class Pagina0236(Pagina):
                 opcoes.grid(row=1, column=0, columnspan=4, sticky="w", pady=(esp(3), 0))
             else:
                 opcoes.grid(row=0, column=1, sticky="w", padx=(esp(4), 0), pady=0)
+            if not self.caminho:
+                opcoes.grid_remove()
         opcoes.grid(row=0, column=1, sticky="w", padx=(esp(4), 0))
         barra.bind("<Configure>", arrumar)
         botoes.bind("<Configure>", arrumar)  # o Iniciar muda de texto ("Continuar da linha N") e de largura
@@ -188,7 +196,7 @@ class Pagina0236(Pagina):
         self.cartao = self.app._cartao(pai)
         self.tabela = self._montar_tabela(self.cartao, (
             ("linha", "Linha", 56, "center"), ("nota", "Nota (chave)", 120, "w"), ("item", "Item", 100, "w"),
-            ("oper", "Oper SPM", 80, "w"), ("nat_oper", "Nat Oper", 70, "w"), ("qtd", "Qtd", 80, "e"), ("unit", "Valor Unit", 100, "e"),
+            ("oper", "Oper SPM", 80, "w"), ("nat_oper", "Nat Oper", 70, "w"), ("qtd", "Quantidade", 90, "e"), ("unit", "Valor Unit", 100, "e"),
             ("status", "Status", 170, "w")), estica=None)
         self.tabela.tag_configure("nota_par", background=COR["zebra"])
         self.tabela.tag_configure("nota_impar", background=COR["cartao"])
@@ -225,12 +233,12 @@ class Pagina0236(Pagina):
 
     def _valores(self, nota, r, posicao):
         chave = f"…{nota['chave'][-6:]}" if posicao == 0 else "  ↳"
-        return (r["linha"], chave, r["item"], r["oper"], r.get("nat_oper", ""), r["qtd"], r["unit"], self._texto_estado(r["linha"]))
+        return (r["linha"], chave, r["item"], r["oper"], r.get("nat_oper", ""), r["qtd"], casas(r["unit"]), self._texto_estado(r["linha"]))
 
     def _texto_estado(self, linha):
         nome = self.estados.get(linha, "pendente")
         if nome == "ok" and linha in self.serie_ponto:
-            return visual.ESTADOS["ok"] + "  ·  Série com '.'"
+            return visual.ESTADOS["ok"] + ", Série com '.'"
         return visual.ESTADOS[nome]
 
     def _tags(self, linha, zebra):
@@ -252,15 +260,17 @@ class Pagina0236(Pagina):
             self.tabela.item(iid, tags=self._tags(linha, self._zebra(linha)))
 
     def _arrumar_andamento(self):
-        """Barra so com planilha carregada ou com atualizacao baixando (como na SNAC0234)."""
-        com_andamento = bool(self.caminho or self.app.baixando)
-        self.barra.grid() if com_andamento else self.barra.grid_remove()
-        self.status.grid() if com_andamento or self.status_atual[0] else self.status.grid_remove()
-        self.progresso.pack_configure(pady=(esp(3), 0) if com_andamento or self.status_atual[0] else 0)
+        """Barra so durante a execucao ou a atualizacao (como na SNAC0234)."""
+        com_texto = bool(self.caminho or self.app.baixando or self.status_atual[0])
+        self.barra.grid() if self.ocupado or self.app.baixando else self.barra.grid_remove()
+        self.status.grid() if com_texto else self.status.grid_remove()
+        self.progresso.pack_configure(pady=(esp(3), 0) if com_texto else 0)
 
     def _arrumar_vazia(self):
         """Sem planilha: so a area de arrastar (grande), sem a tabela vazia. Com planilha: cartao compacto e tabela."""
         self._arrumar_andamento()
+        # Passo a passo e NFs a lancar so servem com planilha
+        self.opcoes_barra.grid() if self.caminho else self.opcoes_barra.grid_remove()
         if not self.caminho:
             self.cartao.pack_forget()
             self.zona.pack_configure(fill="both", expand=True)
@@ -270,11 +280,11 @@ class Pagina0236(Pagina):
 
     def _resumo(self):
         """Texto do cartao da planilha: notas, itens e, sem erros, concluidas e pendentes (contadas por nota)."""
-        texto = f"{qtd(len(self.notas), 'nota', 'notas')}  ·  {qtd(len(self.registros), 'item', 'itens')}"
+        texto = f"{qtd(len(self.notas), 'nota', 'notas')}, {qtd(len(self.registros), 'item', 'itens')}"
         if self.erros:
-            return texto + f"  ·  {qtd(len(self.erros), 'erro', 'erros')} na planilha"
+            return texto + f", {qtd(len(self.erros), 'erro', 'erros')} na planilha"
         feitas = sum(1 for n in self.notas if all(self.estados.get(r["linha"]) == "ok" for r in n["itens"]))
-        return texto + (f"  ·  {qtd(feitas, 'concluída', 'concluídas')}  ·  "
+        return texto + (f", {qtd(feitas, 'concluída', 'concluídas')}, "
                        f"{qtd(len(self.notas) - feitas, 'pendente', 'pendentes')}")
 
     def _atualizar_resumo(self):
@@ -317,24 +327,24 @@ class Pagina0236(Pagina):
             self.zona.unbind(evento)
         acoes = tk.Frame(self.zona, bg=COR["cartao"])
         acoes.pack(side="right", padx=esp(4))
-        self.app._link(acoes, "Recarregar", self.recarregar, bg=COR["cartao"]).pack(side="right")
-        self.app._link(acoes, "Trocar planilha", self.escolher, bg=COR["cartao"]).pack(side="right", padx=(0, esp(4)))
-        imagem = visual.icone_planilha(px(30), COR["erro"] if self.erros else COR["ok"], COR["cartao"])
-        icone = tk.Label(self.zona, image=imagem, bg=COR["cartao"])
-        icone.image = imagem
-        icone.pack(side="left", padx=(esp(4), esp(3)))
+        recarregar = self.app._link(acoes, "Recarregar", self.recarregar, cor="texto", bg=COR["cartao"])
+        recarregar.pack(side="right")
+        trocar = self.app._link(acoes, "Trocar planilha", self.escolher, cor="texto", bg=COR["cartao"])
+        trocar.pack(side="right", padx=(0, esp(4)))
+        self.links_planilha = (recarregar, trocar)
         textos = tk.Frame(self.zona, bg=COR["cartao"])
-        textos.pack(side="left", fill="x", expand=True, pady=esp(2))
-        tk.Label(textos, text=Path(self.caminho).name, bg=COR["cartao"], fg=COR["texto"], font=fonte("corpo", forte=True),
-                 anchor="w").pack(fill="x")
+        textos.pack(side="left", fill="x", expand=True, padx=esp(3), pady=esp(2))
+        caminho = Path(self.caminho)
+        tk.Label(textos, text=visual.abreviar(caminho.name, 40), bg=COR["cartao"], fg=COR["texto"],
+                 font=fonte("corpo", forte=True)).pack(side="left")
         self.rotulo_resumo = tk.Label(textos, text=self._resumo(), bg=COR["cartao"],
-                                      fg=COR["erro"] if self.erros else COR["suave"], font=fonte("pequeno"), anchor="w")
-        self.rotulo_resumo.pack(fill="x")
+                                      fg=COR["erro"] if self.erros else COR["suave"], font=fonte("pequeno"))
+        self.rotulo_resumo.pack(side="left", padx=(esp(3), 0))
 
     def _pintar_zona_vazia(self):
         """Sem planilha (usuario, 09/11/2026): a zona ocupa o lugar da tabela (`_arrumar_vazia`); desenho comum as duas
         abas em `App._zona_vazia` (borda tracejada, Escolher planilha, Abrir a ultima, colunas exigidas)."""
-        self.app._zona_vazia(self.zona, "Arraste a planilha da SNAC0236 aqui", snac0236.TITULOS.values(), self.escolher,
+        self.app._zona_vazia(self.zona, "Abra a planilha da SNAC0236", snac0236.TITULOS.values(), self.escolher,
                              self.carregar, "ultima_0236")
 
     # ---------- planilha ----------
@@ -439,6 +449,8 @@ class Pagina0236(Pagina):
             visiveis = (self.b_iniciar, self.b_simular) if pronto else ()  # sem planilha: o botao fica na zona
         if visiveis != self.botoes_visiveis:
             self.botoes_visiveis = visiveis
+            if self.ocupado:
+                self.app.focus_set()  # uma tecla do robo nunca aciona um botao do app
             for botao in (self.b_iniciar, self.b_simular, self.b_continuar):
                 botao.pack_forget()
             for indice, botao in enumerate(visiveis):
@@ -447,6 +459,10 @@ class Pagina0236(Pagina):
             self.b_parar.grid(row=0, column=3, sticky="e", padx=(esp(4), 0))
         elif not self.ocupado and self.b_parar.winfo_manager():
             self.b_parar.grid_remove()
+        for link in getattr(self, "links_planilha", ()):
+            if link.winfo_exists():
+                link.configure(state="disabled" if self.ocupado else "normal", cursor="" if self.ocupado else "hand2")
+        self._arrumar_andamento()
         self._dica_qtd()
         self._mostrar_pausa()
 
@@ -491,7 +507,7 @@ class Pagina0236(Pagina):
                          "pausado_desde": None}
         self.app._atualizar_botoes()
         self._botoes()
-        self._status("Iniciando...", "destaque")
+        self._status("Iniciando…", "destaque")
         self.app.contagem(self, "Clique no campo Chave Acesso NF-e no SRP")
         self._atualizar_previsao()
         self.pausar.clear()
@@ -622,22 +638,22 @@ class Pagina0236(Pagina):
             faltam = len(self._pendentes())
             termino = time.strftime("%H:%M", time.localtime(time.time() + snac0236.custo_previsto(pendentes)))
             self.previsao.configure(text=f"{len(pendentes)}" + (f" de {faltam}" if len(pendentes) < faltam else "")
-                                         + f" {'nota' if faltam == 1 else 'notas'}, {qtd(itens, 'item', 'itens')}  ·  "
-                                         f"{snac0236.texto_duracao(snac0236.custo_previsto(pendentes))}  ·  término "
+                                         + f" {'nota' if faltam == 1 else 'notas'}, {qtd(itens, 'item', 'itens')}, "
+                                         f"{snac0236.texto_duracao(snac0236.custo_previsto(pendentes))}, término "
                                          f"~{termino} (sem pausas)")
             self._mostrar_previsao()
             return
         notas, feitas = e["notas"], e["feitas"]
         util = self._tempo_util()
-        texto = f"Nota {min(feitas + 1, len(notas))} de {len(notas)}  ·  {visual.duracao(time.time() - e['inicio'])}"
+        texto = f"Nota {min(feitas + 1, len(notas))} de {len(notas)}, {visual.duracao(time.time() - e['inicio'])}"
         if feitas >= len(notas):
-            texto += "  ·  terminando…"
+            texto += ", terminando…"
         else:
             # previsto para as que faltam menos o que a nota atual ja levou (a contagem desce a cada segundo)
             resta = snac0236.tempo_previsto(notas[:feitas], notas[feitas:], e["gasto"]) - (util - e["gasto"])
             resta = max(resta, snac0236.SEG_NOTA * 0.1 * (len(notas) - feitas))
             termino = time.strftime("%H:%M", time.localtime(time.time() + resta))
-            texto += f"  ·  faltam {snac0236.texto_duracao(resta)}  ·  término ~{termino}"
+            texto += f", faltam {snac0236.texto_duracao(resta)}, término ~{termino}"
             if e["pausado_desde"]:
                 texto += "\npausado: o tempo parado não entra na conta"
             elif not feitas:
@@ -879,7 +895,7 @@ class Pagina0236(Pagina):
             self._mostrar_console()
         if self.ocupado and not texto.startswith("  "):
             cor = "erro" if tipo == "erro" else "aviso" if "PAUSADO" in texto or tipo == "aviso" else "destaque"
-            self._status(texto if len(texto) < 220 else texto[:217] + "...", cor)
+            self._status(texto if len(texto) < 220 else texto[:217] + "…", cor)
             if "PAUSADO" in texto:  # o texto inteiro vai na faixa de pausa; o status so diz o estado
                 self.msg_pausa = texto
                 self._status("Pausado: o robô espera você clicar em Continuar", "aviso")
@@ -894,7 +910,7 @@ class Pagina0236(Pagina):
                 return
             antes, _, depois = self.msg_pausa.partition("PAUSADO")
             nota = re.match(r"\s*(.*?\(linha \d+\))\s*:\s*(.*)", antes, re.S)
-            titulo = "Pausado" + (f"  ·  {nota.group(1)}" if nota else "")
+            titulo = "Pausado" + (f": {nota.group(1)}" if nota else "")
             motivo = (nota.group(2) if nota else antes).strip().rstrip(".").strip()
             instrucao = depois.lstrip(".: ").strip() or "Resolva no SRP e clique em Continuar."
             self.pausa_titulo.configure(text=titulo.replace("...", "…"))
