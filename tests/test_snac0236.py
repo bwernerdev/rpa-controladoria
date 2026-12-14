@@ -688,6 +688,8 @@ class NatOper(unittest.TestCase):
         self.assertEqual(snac0236.nat_oper_da_chave(self.SC, "542"), "1949")
         self.assertEqual(snac0236.nat_oper_da_chave(self.SP, "5101"), "")  # outra operacao: nao mexe
         self.assertEqual(snac0236.nat_oper_da_chave("", "542"), "")
+        for chave in (self.SC, self.SP):  # OPER SPM 599: CFOP 1102 em qualquer UF
+            self.assertEqual(snac0236.nat_oper_da_chave(chave, "599"), "1102")
         for titulo in ("NAT OPER", "Nat Oper", "NAT. OPER", "Natureza de Operação"):
             self.assertEqual(snac0236.chave_coluna(titulo), "nat_oper", titulo)
         self.assertIsNone(snac0236.chave_coluna("NAT"))
@@ -704,6 +706,13 @@ class NatOper(unittest.TestCase):
         self.assertEqual(len(erros), 1, erros)
         self.assertIn("linha 3: NAT OPER 2949 não confere com a CHAVE NF (emitente de SC: 1949", erros[0])
         self.assertEqual([[i["nat_oper"] for i in n["itens"]] for n in notas], [["1949", "1949"], ["2949", "2949"], [""]])
+
+    def test_599_com_outro_cfop_na_planilha(self):
+        r = {"linha": 2, "item": "900135", "oper": "599", "qtd": "1", "unit": "1", "nat_oper": "1102",
+             "nat_oper_planilha": "2949"}
+        nota = {"chave": self.SP, "filial1": "30", "data": "01/11/2026", "valor_total": "10", "frete": "CIF", "itens": [r]}
+        self.assertEqual(snac0236.validar([r], [nota]),
+                         ["linha 2: NAT OPER 2949 não confere com a OPER SPM 599 (precisa ser 1102)"])
 
     def test_planilha_sem_a_coluna(self):
         caminho = Planilha.gravar(self, [[self.SP, "30 46", "01/11/2026", 10, "CIF", 900135, 542, 1, 1, 0, 0, 0]])

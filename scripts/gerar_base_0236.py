@@ -55,7 +55,7 @@ REGRAS = [
     "Só uma das duas zerada é erro.",
     "ALIQUOTA como número (12), não como porcentagem do Excel (12% vira 0,12 e é recusado).",
     "NAT OPER (opcional): o robô só preenche na OPER SPM 542, pela CHAVE NF: emitente de SC (chave começando com 42) "
-    "= 1949; de fora de SC = 2949. Nas outras operações o robô não mexe no Nat Oper do SRP. Preenchida, a coluna só "
+    "= 1949; de fora de SC = 2949. Na OPER SPM 599 é sempre 1102. Nas outras operações o robô não mexe no Nat Oper do SRP. Preenchida, a coluna só "
     "confere (valor diferente da chave é erro); pode ficar em branco ou ser tirada.",
     "Os dados do exemplo abaixo são fictícios.",
 ]
