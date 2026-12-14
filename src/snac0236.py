@@ -985,6 +985,17 @@ def negocio_invalido(texto):
     return "acnc9003" in texto or "negocio invalido" in texto
 
 
+def passou_da_linha(foco, linha, na_grade):
+    """O foco ja esta abaixo da `linha` do Rateio? Na linha do item da grade principal (`na_grade`: o campo de onde os
+    Enter partiram) nao conta: a partir do 6o item ela fica abaixo da ICMS TERCEIROS salva (logs de 14/12/2026)."""
+    if not linha or foco is None:
+        return False
+    altura = foco[3] - foco[1]
+    if na_grade and abs(foco[1] - na_grade[1]) <= altura / 2:
+        return False
+    return foco[1] > linha[3] + altura
+
+
 def janelas_no_texto(texto):
     """Janelas pos-Integrar reconhecidas no texto (normalizado) lido."""
     return [nome for nome, teste in (("referencia", nf_referencia), ("acessoria", ajuste_acessoria),
@@ -1740,6 +1751,7 @@ class Execucao0236:
         clicou = linha_alvo != "terceiros"  # o clique pula as linhas de cima da grade do ICMS TERCEIROS; na 542 nao ha
         vistas = set()  # linhas acima da alvo ja conferidas (DIF. ALIQUOTAS?)
         ler_ja = False
+        na_grade = foco  # Valor do ICMS, na linha do item
         for vez in range(MAX_ATE_RATEIO):
             self.devagar(f"Enter {vez + 1} depois do Valor do ICMS (procurando a linha {nome_linha} do Rateio)")
             foco = self.enter_rateio("icms", vez, foco)
@@ -1797,7 +1809,7 @@ class Execucao0236:
                 self.registrar(f"  {nome_linha}: cheguei no Ident Tributo com {vez + 1} Enter depois do Valor do ICMS", mostrar=False)
                 break
             linha = (rateio or salvo or {}).get("terceiros")
-            if linha and foco is not None and foco[1] > linha[3] + (foco[3] - foco[1]):
+            if passou_da_linha(foco, linha, na_grade):
                 raise Travou("rateio", f"passei da linha {nome_linha} no Rateio sem parar no Ident Tributo")
         else:
             raise Travou("rateio", f"não cheguei no Ident Tributo da linha {nome_linha} com {MAX_ATE_RATEIO} Enter depois "

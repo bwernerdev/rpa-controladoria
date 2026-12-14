@@ -720,6 +720,16 @@ class ReferenciaSnac(unittest.TestCase):
         self.assertEqual((snac0236.chave_coluna("SÉRIE NF REF"), snac0236.chave_coluna("NF REF")), ("serie_ref", "nf_ref"))
 
 
+class PassouDaLinha(unittest.TestCase):
+    """6o item da nota: a linha dele na grade fica abaixo da ICMS TERCEIROS salva (log de 14/12/2026)."""
+
+    def test_linha_do_item_na_grade_nao_conta(self):
+        linha, grade = (300, 605, 700, 619), (890, 641, 988, 655)
+        self.assertFalse(snac0236.passou_da_linha((905, 641, 989, 655), linha, grade))
+        self.assertTrue(snac0236.passou_da_linha((344, 650, 378, 664), linha, grade))  # no Rateio, abaixo da linha
+        self.assertFalse(snac0236.passou_da_linha((344, 605, 378, 619), linha, grade))
+
+
 class NatOper(unittest.TestCase):
     """Nat Oper pela UF do emitente (2 primeiros digitos da chave; 42 = SC): 1949 dentro, 2949 fora, so na OPER SPM 542.
     A coluna NAT OPER da planilha e opcional; preenchida, vale sobre a regra."""
