@@ -979,11 +979,18 @@ def nf_snac(texto):
     return "referencia" in texto and ("snac" in texto or "fornecedor" in texto) and "faturamento" not in texto
 
 
+def negocio_invalido(texto):
+    """Janela "Atencao" depois do Integrar: "snac9017(3):ERRO ACNC9003 ... NEGOCIO INVALIDO P/FILIAL/CCU", [OK]. O robo
+    so da OK (usuario, 14/12/2026)."""
+    return "acnc9003" in texto or "negocio invalido" in texto
+
+
 def janelas_no_texto(texto):
     """Janelas pos-Integrar reconhecidas no texto (normalizado) lido."""
     return [nome for nome, teste in (("referencia", nf_referencia), ("acessoria", ajuste_acessoria),
                                      ("frete", aviso_frete_cif), ("resumo", resumo_tributos),
-                                     ("ltcc", janela_ltcc), ("sucesso", integrado_com_sucesso)) if teste(texto)]
+                                     ("ltcc", janela_ltcc), ("sucesso", integrado_com_sucesso),
+                                     ("negocio", negocio_invalido)) if teste(texto)]
 
 
 def tela_mudou(antes, agora, minimo=1):
@@ -1993,6 +2000,7 @@ class Execucao0236:
         etiqueta = f"nota ...{nota['chave'][-6:]}"
         feitos, enters, cliques, esperas, desde_clique = [], 0, 1, 0, 0
         esperou_janela = False
+        erros_negocio = 0  # a janela pode vir uma vez por SEQ do lancamento
         for _ in range(MAX_PASSOS_INTEGRAR):
             self.checar_parada()
             imagem = core.capturar(self.janela)
@@ -2021,7 +2029,8 @@ class Execucao0236:
             onde = "não li (nenhuma barra de janela)" if area is None else (
                 "tela inteira" if area == (0, 0, imagem.width, imagem.height) else f"recorte {area}")
             self.registrar(f"  leitura depois do Integrar: {time.time() - t_leitura:.1f}s, {onde}, janelas={janelas}", mostrar=False)
-            nova = next((nome for nome in janelas if nome not in feitos), None)
+            nova = next((nome for nome in janelas if nome not in feitos or (nome == "negocio" and erros_negocio < 5)), None)
+            erros_negocio += nova == "negocio"
             if nova == "referencia":
                 try:
                     self.fechar_referencia(imagem, area)
@@ -2048,7 +2057,8 @@ class Execucao0236:
             elif nova:
                 self.devagar({"frete": "Enter no aviso 'frete alterado para CIF' (OK)",
                          "resumo": "Enter no 'Resumo dos Tributos do Documento' (Confirmar)",
-                         "sucesso": "Enter em 'Documento Integrado com Sucesso' (OK)"}[nova])
+                         "sucesso": "Enter em 'Documento Integrado com Sucesso' (OK)",
+                         "negocio": "Enter no erro 'Negócio inválido p/ Filial/CCU' (OK)"}[nova])
                 core.send_keys("{ENTER}", pause=0.03)
             if nova:
                 self.registrar(f"  {etiqueta}: {nova} tratado", mostrar=False)
@@ -2087,7 +2097,8 @@ class Execucao0236:
                 return 1
             cliques, desde_clique = 2, 0
         self.registrar(f"Nota ...{nota['chave'][-6:]}: não vi a mensagem 'Documento Integrado com Sucesso'"
-                  + (f" (janela ainda aberta: {', '.join(janelas)})" if janelas else "") + ". Confira no SRP.")
+                  + (f" (janela ainda aberta: {', '.join(janelas)})" if janelas else "")
+                  + (" (o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' e dei OK)" if erros_negocio else "") + ". Confira no SRP.")
         return 2
 
     def ir_para_chave(self):

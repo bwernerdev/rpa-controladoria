@@ -1398,6 +1398,10 @@ class Fluxo(unittest.TestCase):
         self.assertEqual([n["t114ident0"] for n in srp.integradas], ["0", "0"])
         self.assertNotIn("t199ident0", srp.integradas[0])
 
+    def test_janela_negocio_invalido(self):
+        texto = snac0236.normalizar("Atenção snac9017(3):ERRO ACNC9003 : EMP-30 CCU-4940 NEGOCIO INVALIDO P/FILIAL/CCU OK")
+        self.assertEqual(snac0236.janelas_no_texto(texto), ["negocio"])
+
     def test_nf_referencia_entre_o_frete_e_o_item(self):
         srp = SRP0236()
         srp.ref_no_caminho = 4  # abre no 4o Enter depois do Frete
