@@ -54,8 +54,9 @@ REGRAS = [
     "Sem imposto: BASE CALC. ICMS e ALIQUOTA iguais a 0 (Rateio: Ident Tributo 0, Base 0 e Alíquota 0). "
     "Só uma das duas zerada é erro.",
     "ALIQUOTA como número (12), não como porcentagem do Excel (12% vira 0,12 e é recusado).",
-    "NAT OPER (opcional): o robô só preenche na OPER SPM 542, pela CHAVE NF: emitente de SC (chave começando com 42) "
-    "= 1949; de fora de SC = 2949. Na OPER SPM 599 é sempre 1102. Nas outras operações o robô não mexe no Nat Oper do SRP. Preenchida, a coluna só "
+    "NAT OPER (opcional): o robô só preenche nas OPER SPM 542 e 599, pela CHAVE NF: emitente de SC (chave começando com 42) "
+    "= 1949 (542) ou 1102 (599); de fora de SC = 2949 (542) ou 2102 (599). Nas outras operações o robô não mexe no Nat Oper do SRP. "
+    "Preenchida, a coluna só "
     "confere (valor diferente da chave é erro); pode ficar em branco ou ser tirada.",
     "Os dados do exemplo abaixo são fictícios.",
 ]

@@ -31,13 +31,12 @@ OBRIGATORIOS = ("chave", "filial", "data", "valor_total", "item", "oper", "qtd",
 FRETES = ("CIF", "FOB")  # o campo Frete do SRP recebe o tipo de frete, nao valor
 VALORES = ("valor_total", "qtd", "unit", "icms", "icms_terceiro", "aliquota_icms")
 # Nat Oper do item pela UF do emitente (os 2 primeiros digitos da CHAVE NF = codigo IBGE da UF; 42 = SC):
-# dentro de SC 1949, fora 2949 (usuario, 24/11/2026). So na OPER SPM 542: nas outras o robo passa pelo campo sem mexer.
-# A coluna NAT OPER da planilha e opcional; preenchida num item da 542, so confere.
+# 542 = 1949 dentro de SC, 2949 fora (usuario,
+# 24/11/2026); 599 = 1102 dentro, 2102 fora (usuario, 14/12/2026). So nessas OPER SPM: nas outras o robo passa pelo campo sem mexer.
+# A coluna NAT OPER da planilha e opcional; preenchida num item da 542 ou 599, so confere.
 UF_SC = "42"
 OPER_COM_NAT = "542"
-NAT_DENTRO, NAT_FORA = "1949", "2949"
-# OPER SPM com Nat Oper (CFOP) fixo, qualquer que seja a UF (usuario, 14/12/2026)
-NAT_FIXO = {"599": "1102"}
+NAT_POR_OPER = {"542": ("1949", "2949"), "599": ("1102", "2102")}  # (dentro de SC, fora)
 TITULO_NAT_OPER = "NAT OPER"
 # coluna CD EMPRESA (opcional; usuario, 26/11/2026): preenchida, a OPER SPM sai dela e a coluna OPER SPM e ignorada
 TITULO_CD_EMPRESA = "CD EMPRESA"
@@ -121,13 +120,12 @@ def formatar_data(valor):
 
 
 def nat_oper_da_chave(chave, oper=OPER_COM_NAT):
-    """Nat Oper do item: 1949 se o emitente da nota e de SC (chave comeca com 42), senao 2949. OPER SPM de
-    `NAT_FIXO`: o CFOP dela. Sem chave ou com outra OPER SPM: '' (o robo nao mexe no Nat Oper que o SRP trouxe)."""
-    if oper in NAT_FIXO:
-        return NAT_FIXO[oper]
-    if not chave or oper != OPER_COM_NAT:
+    """Nat Oper do item pela OPER SPM (`NAT_POR_OPER`) e pela UF do emitente (chave comeca com 42 = SC). Sem chave ou
+    com outra OPER SPM: '' (o robo nao mexe no Nat Oper que o SRP trouxe)."""
+    if not chave or oper not in NAT_POR_OPER:
         return ""
-    return NAT_DENTRO if chave[:2] == UF_SC else NAT_FORA
+    dentro, fora = NAT_POR_OPER[oper]
+    return dentro if chave[:2] == UF_SC else fora
 
 
 def formatar_chave(valor):
@@ -289,13 +287,11 @@ def validar(registros, notas):
                 if not r[campo]:
                     erros.append(f"linha {r['linha']}: {TITULOS[campo]} em branco")
             planilha = r.get("nat_oper_planilha")
-            if planilha and r["oper"] in NAT_FIXO and planilha != r["nat_oper"]:
-                erros.append(f"linha {r['linha']}: {TITULO_NAT_OPER} {planilha} não confere com a OPER SPM {r['oper']} "
-                             f"(precisa ser {r['nat_oper']})")
-            elif planilha and r["nat_oper"] and planilha != r["nat_oper"]:  # so na OPER SPM 542
+            if planilha and r["nat_oper"] and planilha != r["nat_oper"]:  # so nas OPER SPM de NAT_POR_OPER
+                dentro, fora = NAT_POR_OPER[r["oper"]]
                 erros.append(f"linha {r['linha']}: {TITULO_NAT_OPER} {planilha} não confere com a CHAVE NF (emitente "
-                             f"{'de SC' if r['nat_oper'] == NAT_DENTRO else 'fora de SC'}: {r['nat_oper']}; dentro de SC "
-                             f"{NAT_DENTRO}, fora {NAT_FORA})")
+                             f"{'de SC' if r['nat_oper'] == dentro else 'fora de SC'}: {r['nat_oper']}; dentro de SC "
+                             f"{dentro}, fora {fora})")
             terceiro, aliquota = (Decimal(r.get(c) or "0") for c in ("icms_terceiro", "aliquota_icms"))
             if (terceiro != 0) != (aliquota != 0):
                 erros.append(f"linha {r['linha']}: {TITULOS['icms_terceiro']} e {TITULOS['aliquota_icms']} precisam ser os dois 0 "
@@ -1246,7 +1242,7 @@ class Execucao0236:
         raise Travou(alvo, f"não cheguei no campo {NOME[alvo]} com {limite} Enter depois do {NOME[campo]}{self.local(foco)}")
 
     def sair_do_nat_oper(self, foco, quantos):
-        """Enter depois do Nat Oper digitado (OPER SPM 542 e 599). O SRP pode abrir a janela "Natureza de Operacao" (lista
+        """Enter depois do Nat Oper digitado (OPER SPM 542 ou 599). O SRP pode abrir a janela "Natureza de Operacao" (lista
         de valores) e o ciano fica parado no Nat Oper por tras dela: por isso aqui se olha a barra azul de janela a cada
         captura, em vez do `aguardar` (que so esperaria o foco andar). Janela: `fechar_natureza` (OK). Depois, se o foco
         ficou no Nat Oper, Enter ate o Qtd.Fiscal (`ir_ate`); se andou, o laco dos itens confere a coluna."""
