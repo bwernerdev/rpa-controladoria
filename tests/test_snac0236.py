@@ -660,6 +660,11 @@ class CdEmpresa(unittest.TestCase):
             registros, _notas, erros = self.carregar(oper, empresa)
             self.assertEqual((erros, registros[0]["oper"]), ([], esperado), (oper, empresa))
 
+    def test_599_digita_qtd_001(self):
+        for oper, esperado in ((599, "0.01"), (542, "1")):
+            registros, _notas, erros = self.carregar(oper, None)
+            self.assertEqual((erros, registros[0]["qtd"]), ([], esperado), oper)
+
     def test_empresa_desconhecida(self):
         _registros, _notas, erros = self.carregar(None, 31)
         self.assertTrue(any("CD EMPRESA '31'" in e for e in erros), erros)

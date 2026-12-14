@@ -58,6 +58,7 @@ REGRAS = [
     "ALIQUOTA como número (12), não como porcentagem do Excel (12% vira 0,12 e é recusado).",
     "NAT OPER (opcional): preenchida, o robô digita o que está nela. Em branco: na OPER SPM 542 usa 1949 (emitente de "
     "SC, chave começando com 42) ou 2949 (de fora); na 599, 1102 ou 2102; nas outras não mexe no Nat Oper do SRP.",
+    "QTD FISCAL: na OPER SPM 599 o robô digita sempre 0,01 (o SRP exige para abrir o Rateio).",
     "SÉRIE NF REF e NF REF (opcionais): preencha quando o SRP pede a Nota Fiscal de Referência (OPER SPM 599). O "
     "CNPJ do fornecedor o robô tira da CHAVE NF.",
     "Os dados do exemplo abaixo são fictícios.",
