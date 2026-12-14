@@ -2010,8 +2010,8 @@ class Execucao0236:
         "Documento Integrado com Sucesso." -> Enter (OK) e acaba. Sem nenhuma dessas janelas: espera ate
         ESPERA_JANELA_INTEGRAR s a 1a janela aparecer (`esperar_janela`, 24/11/2026) e so entao Enter, ate
         ENTERS_DEPOIS_INTEGRAR, e depois Integrar de novo. Janela ja tratada que continua aberta: espera, sem Enter.
-        Devolve 0 (nao achei o Integrar), 1 (nao achei o 2o Integrar), 2 (sem "Integrado com Sucesso"), 3 (sucesso) ou
-        4 (erro "Negocio invalido": nao integrada, segue para a proxima nota)."""
+        Devolve 0 (nao achei o Integrar), 1 (nao achei o 2o Integrar), 2 (sem "Integrado com Sucesso") ou 3 (sucesso, ou
+        o erro "Negocio invalido", que conta como integrado)."""
         if not self.clicar_integrar(nota, 1):
             return 0
         if not self.tesseract:
@@ -2115,10 +2115,13 @@ class Execucao0236:
                           "achei o Integrar de novo. Termine a integração no SRP.")
                 return 1
             cliques, desde_clique = 2, 0
+        if erros_negocio:  # usuario, 14/12/2026: com esse erro o documento conta como integrado
+            self.registrar(f"Nota ...{nota['chave'][-6:]}: o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU', dei OK; conto como "
+                           "Documento Integrado.")
+            return 3
         self.registrar(f"Nota ...{nota['chave'][-6:]}: não vi a mensagem 'Documento Integrado com Sucesso'"
-                  + (f" (janela ainda aberta: {', '.join(janelas)})" if janelas else "")
-                  + (" (o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' e dei OK)" if erros_negocio else "") + ". Confira no SRP.")
-        return 4 if erros_negocio else 2
+                  + (f" (janela ainda aberta: {', '.join(janelas)})" if janelas else "") + ". Confira no SRP.")
+        return 2
 
     def ir_para_chave(self):
         """Depois do "Integrado com Sucesso" o SRP volta para a tela vazia com o foco no CNPJ Fornecedor: clica no campo
@@ -2234,7 +2237,6 @@ class Execucao0236:
                                "passar o mouse) e inicie de novo. Nada foi digitado.")
                 return 1
 
-            nao_integradas = []
             for numero, nota in enumerate(self.notas, start=1):
                 linhas = [r["linha"] for r in nota["itens"]]
                 ultima = numero == len(self.notas)
@@ -2326,16 +2328,6 @@ class Execucao0236:
                     self.marcar(linhas, "ok")
                     continue
                 cliques = self.integrar(nota)
-                if cliques == 4:  # nao integrada: marca erro e segue (usuario, 14/12/2026: a tela fica limpa, so a Chave)
-                    self.marcar(linhas, "erro")
-                    nao_integradas.append(etiqueta)
-                    self.registrar(f"{etiqueta}: NÃO integrada (Negócio inválido p/ Filial/CCU).")
-                    if ultima:
-                        break
-                    foco = self.ir_para_chave() or self.esperar_na_chave(
-                        "PAUSADO: não cheguei na Chave Acesso NF-e. Limpe a tela, deixe o cursor nela e clique em Continuar.",
-                        [self.notas[numero]["itens"][0]["linha"]])
-                    continue
                 clicou = cliques >= 2
                 self.registrar(f"OK {etiqueta}: {len(linhas)} item(ns) em {time.time() - t0:.1f}s" +
                           ("; integrada com sucesso." if cliques == 3 else "."))
@@ -2370,10 +2362,7 @@ class Execucao0236:
                 foco = self.esperar_na_chave(
                     "PAUSADO: confira a integração no SRP. Para a próxima nota, deixe o cursor na Chave Acesso NF-e e clique "
                     "em Continuar.", [self.notas[numero]["itens"][0]["linha"]])
-            if nao_integradas:
-                self.registrar(f"Concluído. {len(nao_integradas)} nota(s) NÃO integrada(s): " + "; ".join(nao_integradas))
-            else:
-                self.registrar("Concluído. Confira a integração da última nota no SRP.")
+            self.registrar("Concluído. Confira a integração da última nota no SRP.")
             return 0
         except KeyboardInterrupt:
             self.registrar("Interrompido pelo usuário.")

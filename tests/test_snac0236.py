@@ -1441,16 +1441,18 @@ class Fluxo(unittest.TestCase):
         texto = snac0236.normalizar("Atenção snac9017(3):ERRO ACNC9003 : EMP-30 CCU-4940 NEGOCIO INVALIDO P/FILIAL/CCU OK")
         self.assertEqual(snac0236.janelas_no_texto(texto), ["negocio"])
 
-    def test_negocio_invalido_marca_erro_e_segue_para_a_proxima_nota(self):
+    def test_negocio_invalido_conta_como_integrado(self):
         srp = SRP0236()
         srp.com_negocio = 1
         with ambiente(srp) as pasta:
             _codigo, avisos, estados = rodar(srp, [nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])])
             log = core.sem_acentos(next(pasta.glob("*snac0236.log")).read_text(encoding="utf-8"))
         self.assertEqual(srp.negocio_ok, 1, avisos)
-        self.assertIn("NAO integrada", log)
+        self.assertIn("conto como Documento Integrado", log)
+        self.assertIn("integrada com sucesso.", log)
         self.assertEqual([i["item0"] for i in srp.integradas], ["900135", "900266"], log)
-        self.assertIn((2, "erro"), estados)
+        self.assertIn((2, "ok"), estados)
+        self.assertNotIn((2, "erro"), estados)
 
     def test_nf_referencia_entre_o_frete_e_o_item(self):
         srp = SRP0236()
