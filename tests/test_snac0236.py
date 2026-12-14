@@ -665,6 +665,38 @@ class CdEmpresa(unittest.TestCase):
         self.assertTrue(any("CD EMPRESA '31'" in e for e in erros), erros)
 
 
+class ReferenciaSnac(unittest.TestCase):
+    """Janela "Nota Fiscal de Referencia do SNAC" depois da OPER SPM 599 (14/12/2026)."""
+
+    def abrir(self, r, texto="Nota Fiscal de Referência do SNAC"):
+        robo = mock.Mock(tesseract="t", janela=None, render=1, fixos=(), ref_atual=(CHAVE_A, r))
+        robo.enters.side_effect = lambda campo, quantos, foco: (foco[0], foco[1] + 30, foco[2], foco[3] + 30)
+        palavras = [(p, 0, 0, 1, 1) for p in texto.split()]
+        with mock.patch.object(core, "capturar"), mock.patch.object(core, "palavras_tela", return_value=palavras), \
+             mock.patch.object(snac0236, "barras_dialogo", return_value=[(0, 0, 500, 20)]), \
+             mock.patch.object(snac0236, "area_dialogo", return_value=(0, 0, 500, 400)), \
+             mock.patch.object(snac0236, "aguardar", return_value=(600, 500, 640, 515)):
+            foco = snac0236.Execucao0236.janela_snac(robo, (100, 100, 200, 115))
+        return robo, foco
+
+    def test_preenche_cnpj_serie_documento(self):
+        robo, foco = self.abrir({"serie_ref": "602", "nf_ref": "450436"})
+        self.assertEqual([c.args[0] for c in robo.digitar.call_args_list], [CHAVE_A[6:14], CHAVE_A[14:18], "602", "450436"])
+        robo.fechar_referencia.assert_called_once()
+        self.assertEqual(foco, (600, 500, 640, 515))
+
+    def test_sem_as_colunas_pausa_sem_digitar(self):
+        with self.assertRaises(snac0236.Travou):
+            self.abrir({"serie_ref": "", "nf_ref": "450436"})
+
+    def test_outra_janela_nao_mexe(self):
+        robo, foco = self.abrir({}, "Atenção Registro de Portaria")
+        self.assertEqual((robo.digitar.call_count, foco), (0, (100, 100, 200, 115)))
+
+    def test_colunas(self):
+        self.assertEqual((snac0236.chave_coluna("SÉRIE NF REF"), snac0236.chave_coluna("NF REF")), ("serie_ref", "nf_ref"))
+
+
 class NatOper(unittest.TestCase):
     """Nat Oper pela UF do emitente (2 primeiros digitos da chave; 42 = SC): 1949 dentro, 2949 fora, so na OPER SPM 542.
     A coluna NAT OPER da planilha e opcional; preenchida, vale sobre a regra."""

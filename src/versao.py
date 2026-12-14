@@ -1,3 +1,3 @@
 """Versao do app (aparece na janela e nas propriedades do .exe)."""
-VERSAO = "1.17.2"
+VERSAO = "1.17.3"
 NOME = "Robô SRP"

@@ -22,7 +22,9 @@ import core
 # coluna da planilha (normalizada) -> chave
 COLUNAS = {"chave nf": "chave", "filial fiscal": "filial", "data emissao": "data", "valor total documento": "valor_total",
            "frete": "frete", "item": "item", "oper spm": "oper", "qtd fiscal": "qtd", "valor unit": "unit",
-           "valor do icms": "icms", "icms terceiro": "icms_terceiro", "aliquota": "aliquota_icms"}
+           "valor do icms": "icms", "icms terceiro": "icms_terceiro", "aliquota": "aliquota_icms",
+           # opcionais: janela "Nota Fiscal de Referencia do SNAC" (`janela_snac`)
+           "serie nf ref": "serie_ref", "nf ref": "nf_ref"}
 TITULOS = {"chave": "CHAVE NF", "filial": "FILIAL FISCAL", "data": "DATA EMISSÃO", "valor_total": "VALOR TOTAL DOCUMENTO",
            "frete": "FRETE", "item": "ITEM", "oper": "OPER SPM", "qtd": "QTD FISCAL", "unit": "VALOR UNIT",
            "icms": "VALOR DO ICMS", "icms_terceiro": "BASE CALC. ICMS", "aliquota_icms": "ALIQUOTA"}
@@ -54,7 +56,9 @@ SEQ_ITEM = (("item", 1), ("oper", 1), ("nat_oper", 1), ("qtd", 2), ("unit", 1), 
 # Serie e Docto e o cursor cai na Filial Fisica (visto na tela real em 04/11/2026, monitor 4K)
 NOME = {"chave": "Chave Acesso NF-e", "filial1": "Filial Fisica (1a parte)", "filial2": "Filial Fisica (2a parte)",
         "data": "Data Emissao", "valor_total": "Valor Total Documento", "frete": "Frete", "item": "Item",
-        "oper": "Oper SPM", "nat_oper": "Nat Oper", "qtd": "Qtd Fiscal", "unit": "Valor Unit", "icms": "Valor do ICMS",
+        "oper": "Oper SPM", "nat_oper": "Nat Oper",
+        "cnpj_ref": "CNPJ da NF de referência", "filial_ref": "filial do CNPJ da NF de referência",
+        "serie_ref": "SÉRIE NF REF", "nf_ref": "NF REF", "qtd": "Qtd Fiscal", "unit": "Valor Unit", "icms": "Valor do ICMS",
         "icms_terceiro": "ICMS Terceiro", "rateio": "Rateio", "ident": "Ident Tributo (ICMS TERCEIROS)",
         "base": "Base Calculo (ICMS TERCEIROS)", "aliquota": "Aliquota (ICMS TERCEIROS)",
         "lancamento": "Lancamento (ICMS TERCEIROS)", "serie": "Serie"}
@@ -236,6 +240,10 @@ def ler_planilha(caminho):
                 problemas.append(f"{TITULO_CD_EMPRESA} {empresa!r} sem OPER SPM definida (30 = 542, 36 = 536)")
         if r["nat_oper_planilha"] and not re.fullmatch(r"\d{4}", r["nat_oper_planilha"]):
             problemas.append(f"{TITULO_NAT_OPER} inválido: {r['nat_oper_planilha']!r} (use 4 dígitos)")
+        for campo in ("serie_ref", "nf_ref"):
+            r[campo] = core.texto(bruto.get(campo))
+            if r[campo] and not r[campo].isdigit():
+                problemas.append(f"{NOME[campo]} inválido: {r[campo]!r} (use só números)")
         erros += [f"linha {numero}: {p}" for p in problemas if p]
         registros.append(r)
     return registros, erros
@@ -965,6 +973,12 @@ def documento_ja_existe(texto):
     return "ja existe" in texto or "integrado no sistema" in texto
 
 
+def nf_snac(texto):
+    """Janela "Nota Fiscal de Referencia do SNAC" (CNPJ, Serie, Documento), que o SRP abre depois da OPER SPM 599
+    (usuario, 14/12/2026). Diferente da do faturamento (`nf_referencia`), onde o robo so da OK."""
+    return "referencia" in texto and ("snac" in texto or "fornecedor" in texto) and "faturamento" not in texto
+
+
 def janelas_no_texto(texto):
     """Janelas pos-Integrar reconhecidas no texto (normalizado) lido."""
     return [nome for nome, teste in (("referencia", nf_referencia), ("acessoria", ajuste_acessoria),
@@ -1185,7 +1199,40 @@ class Execucao0236:
         novo = None if novo == "sem_cor" else novo
         self.registrar(f"  Enter {vez + 1} depois do {NOME[campo]}: foco={novo} perto de {onde_esta(novo, self.lidas)!r}",
                   mostrar=False)
-        return novo
+        return self.janela_snac(novo) if campo == "oper" else novo
+
+    def janela_snac(self, foco):
+        """Depois do Enter na OPER SPM: se abriu a "Nota Fiscal de Referencia do SNAC" (cursor no CNPJ), preenche o CNPJ
+        do fornecedor (o da CHAVE NF: digitos 7-14 e a filial 15-18; o digito verificador e cinza), SERIE NF REF e NF REF
+        e da OK. Sem essas colunas na linha: pausa."""
+        if not self.tesseract:
+            return foco
+        imagem = core.capturar(self.janela)
+        barras = barras_dialogo(imagem)
+        if not barras:
+            return foco
+        area = area_dialogo(imagem, barras)
+        if not nf_snac(normalizar(" ".join(p[0] for p in core.palavras_tela(imagem.crop(area), self.tesseract)))):
+            return foco
+        chave, r = self.ref_atual
+        if not (r.get("serie_ref") and r.get("nf_ref")):
+            raise Travou("oper", "o SRP pediu a Nota Fiscal de Referência e SÉRIE NF REF ou NF REF está em branco na planilha")
+        if not (foco and area[0] <= foco[0] <= area[2] and area[1] <= foco[1] <= area[3]):
+            raise Travou("oper", "abriu a Nota Fiscal de Referência e o cursor não está no CNPJ dela")
+        valores = (("cnpj_ref", chave[6:14]), ("filial_ref", chave[14:18]), ("serie_ref", r["serie_ref"]),
+                   ("nf_ref", r["nf_ref"]))
+        for indice, (campo, valor) in enumerate(valores):
+            if foco is None:
+                raise Travou("oper", f"o cursor sumiu antes do {NOME[campo]} na Nota Fiscal de Referência")
+            self.digitar(valor, campo)
+            if indice < len(valores) - 1:
+                foco = self.enters(campo, 1, foco)
+        self.fechar_referencia(core.capturar(self.janela), area)
+        novo = aguardar(self.janela, foco, self.render, self.fixos)
+        if novo in (None, "aviso"):
+            raise Travou("oper", "depois do OK na Nota Fiscal de Referência "
+                         + ("apareceu um aviso do SRP" if novo == "aviso" else "a tela não mudou"))
+        return novo if isinstance(novo, tuple) else None
 
     def diagnostico(self, campo):
         """Quando o cursor prende: texto da janela do SRP por cima (barra azul), se houver, e um print da janela do
@@ -2164,6 +2211,7 @@ class Execucao0236:
                                 raise Travou("item", f"o cursor não está no Item da grade{self.local(foco)}")
                             foco = self.esperar_no_item(r)
                         caixa_item = foco
+                        self.ref_atual = (nota["chave"], r)  # para a `janela_snac`, depois da OPER SPM
                         for posicao, (campo, quantos) in enumerate(SEQ_ITEM):
                             if foco is None and campo != "unit":  # o Valor Unit fica amarelo (conferido na entrada)
                                 raise Travou(campo, f"o cursor está num campo sem cor antes do {NOME[campo]}; não digito sem ver o campo")
