@@ -720,6 +720,27 @@ class ReferenciaSnac(unittest.TestCase):
         self.assertEqual((snac0236.chave_coluna("SÉRIE NF REF"), snac0236.chave_coluna("NF REF")), ("serie_ref", "nf_ref"))
 
 
+class GradeRolada(unittest.TestCase):
+    """10o item da nota: a seta rola a grade e o cursor fica na mesma altura (log de 14/12/2026)."""
+
+    def descer(self, rolou):
+        foco = (170, 711, 223, 725)
+        robo = mock.Mock(janela=None, render=1, fixos=(), rotulos={}, lidas=[])
+        robo.local.return_value = ""
+        with mock.patch.object(core, "capturar"), mock.patch.object(core, "send_keys"), \
+             mock.patch.object(snac0236, "posicao_ok", return_value=True), \
+             mock.patch.object(snac0236, "aguardar", return_value=foco), \
+             mock.patch.object(snac0236, "mudou_acima", return_value=rolou):
+            return snac0236.Execucao0236.descer_para_item(robo, foco, foco)
+
+    def test_grade_rolou_segue(self):
+        self.assertEqual(self.descer(True), (170, 711, 223, 725))
+
+    def test_grade_parada_pausa(self):
+        with self.assertRaises(snac0236.Travou):
+            self.descer(False)
+
+
 class PassouDaLinha(unittest.TestCase):
     """6o item da nota: a linha dele na grade fica abaixo da ICMS TERCEIROS salva (log de 14/12/2026)."""
 

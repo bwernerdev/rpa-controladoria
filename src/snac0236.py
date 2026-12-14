@@ -1541,13 +1541,19 @@ class Execucao0236:
                                  "não sei em que linha digitar o próximo item")
         self.checar_parada()
         self.devagar("seta para baixo: Item da próxima linha da grade")
+        antes = core.capturar(self.janela)
         core.send_keys("{DOWN}", pause=0.03)
-        novo = aguardar(self.janela, foco, self.render, self.fixos)
+        novo = aguardar(self.janela, foco, self.render, self.fixos, antes=antes)
         if novo == "aviso":
             raise Travou("item", "apareceu um aviso do SRP depois da seta para baixo na grade")
         if (isinstance(novo, tuple) and posicao_ok("item", novo, self.rotulos, None, self.lidas) is not False
                 and meio(novo) > anterior[3]):
             self.registrar(f"  seta para baixo: Item da linha de baixo, foco={novo}", mostrar=False)
+            return novo
+        # na ultima linha visivel (10o item em diante) a grade rola e o cursor fica no mesmo lugar (log de 14/12/2026)
+        if (isinstance(novo, tuple) and abs(novo[1] - foco[1]) <= 5
+                and mudou_acima(antes, core.capturar(self.janela), foco)):
+            self.registrar(f"  seta para baixo: a grade rolou, Item na mesma altura, foco={novo}", mostrar=False)
             return novo
         raise Travou("item", f"a seta para baixo não levou ao Item da linha de baixo{self.local(novo if isinstance(novo, tuple) else None)}")
 
