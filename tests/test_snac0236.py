@@ -638,7 +638,7 @@ class Planilha(unittest.TestCase):
 
 
 class CdEmpresa(unittest.TestCase):
-    """CD EMPRESA preenchido manda na OPER SPM (30 = 542, 36 = 536); a coluna OPER SPM e ignorada (26/11/2026)."""
+    """OPER SPM preenchida manda; CD EMPRESA (30 = 542, 36 = 536) so completa a em branco (14/12/2026)."""
 
     def carregar(self, oper, empresa):
         from openpyxl import Workbook
@@ -655,19 +655,19 @@ class CdEmpresa(unittest.TestCase):
             self.assertEqual(snac0236.chave_coluna(titulo), "cd_empresa", titulo)
 
     def test_empresa_define_a_oper(self):
-        for oper, empresa, esperado in ((None, 30, "542"), (None, "36", "536"), (5101, 30, "542"), (542, 36, "536"),
+        for oper, empresa, esperado in ((None, 30, "542"), (None, "36", "536"), (599, 30, "599"), (542, 36, "542"),
                                         (5101, None, "5101")):
             registros, _notas, erros = self.carregar(oper, empresa)
             self.assertEqual((erros, registros[0]["oper"]), ([], esperado), (oper, empresa))
 
     def test_empresa_desconhecida(self):
-        _registros, _notas, erros = self.carregar(542, 31)
+        _registros, _notas, erros = self.carregar(None, 31)
         self.assertTrue(any("CD EMPRESA '31'" in e for e in erros), erros)
 
 
 class NatOper(unittest.TestCase):
     """Nat Oper pela UF do emitente (2 primeiros digitos da chave; 42 = SC): 1949 dentro, 2949 fora, so na OPER SPM 542.
-    A coluna NAT OPER da planilha e opcional e so confere."""
+    A coluna NAT OPER da planilha e opcional; preenchida, vale sobre a regra."""
     SC, SP = "42" + "1" * 42, "35" + "1" * 42  # chaves ficticias (so a UF importa)
 
     def gravar(self, linhas, titulo="NAT OPER"):
@@ -694,25 +694,20 @@ class NatOper(unittest.TestCase):
             self.assertEqual(snac0236.chave_coluna(titulo), "nat_oper", titulo)
         self.assertIsNone(snac0236.chave_coluna("NAT"))
 
-    def test_planilha_confere_so_na_542(self):
+    def test_planilha_preenchida_manda(self):
         caminho = self.gravar([
-            [self.SC, "30 46", "01/11/2026", 10, "CIF", 900135, 542, 1949, 1, 1, 0, 0, 0],
-            [None, None, None, None, None, 900266, 542, "2949", 1, 1, 0, 0, 0],  # chave da nota de cima (SC): errado
-            [self.SP, "30 46", "01/11/2026", 10, "CIF", 900135, "542", "2949", 1, 1, 0, 0, 0],
-            [self.SP, None, None, None, None, 900266, 542, None, 1, 1, 0, 0, 0],  # em branco: vale a chave
-            [self.SC[:-1] + "2", "30 46", "01/11/2026", 10, "CIF", 900135, 5101, 1102, 1, 1, 0, 0, 0],  # outra oper: ignora
+            [self.SC, "30 46", "01/11/2026", 10, "CIF", 900135, 542, 2949, 1, 1, 0, 0, 0],  # diverge da chave: vale a planilha
+            [None, None, None, None, None, 900266, 599, None, 1, 1, 0, 0, 0],  # em branco: vale a chave da nota (SC)
+            [self.SP, "30 46", "01/11/2026", 10, "CIF", 900135, 5101, 1102, 1, 1, 0, 0, 0],
         ])
         _, notas, erros = snac0236.carregar(caminho)
-        self.assertEqual(len(erros), 1, erros)
-        self.assertIn("linha 3: NAT OPER 2949 não confere com a CHAVE NF (emitente de SC: 1949", erros[0])
-        self.assertEqual([[i["nat_oper"] for i in n["itens"]] for n in notas], [["1949", "1949"], ["2949", "2949"], [""]])
+        self.assertEqual(erros, [])
+        self.assertEqual([[i["nat_oper"] for i in n["itens"]] for n in notas], [["2949", "1102"], ["1102"]])
 
-    def test_599_com_outro_cfop_na_planilha(self):
-        r = {"linha": 2, "item": "900135", "oper": "599", "qtd": "1", "unit": "1", "nat_oper": "2102",
-             "nat_oper_planilha": "1102"}
-        nota = {"chave": self.SP, "filial1": "30", "data": "01/11/2026", "valor_total": "10", "frete": "CIF", "itens": [r]}
-        self.assertEqual(snac0236.validar([r], [nota]),
-                         ["linha 2: NAT OPER 1102 não confere com a CHAVE NF (emitente fora de SC: 2102; dentro de SC 1102, fora 2102)"])
+    def test_nat_oper_invalido(self):
+        caminho = self.gravar([[self.SC, "30 46", "01/11/2026", 10, "CIF", 900135, 599, "11 02", 1, 1, 0, 0, 0]])
+        _, _notas, erros = snac0236.carregar(caminho)
+        self.assertTrue(any("NAT OPER inválido" in e for e in erros), erros)
 
     def test_planilha_sem_a_coluna(self):
         caminho = Planilha.gravar(self, [[self.SP, "30 46", "01/11/2026", 10, "CIF", 900135, 542, 1, 1, 0, 0, 0]])

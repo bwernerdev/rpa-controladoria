@@ -33,12 +33,13 @@ VALORES = ("valor_total", "qtd", "unit", "icms", "icms_terceiro", "aliquota_icms
 # Nat Oper do item pela UF do emitente (os 2 primeiros digitos da CHAVE NF = codigo IBGE da UF; 42 = SC):
 # 542 = 1949 dentro de SC, 2949 fora (usuario,
 # 24/11/2026); 599 = 1102 dentro, 2102 fora (usuario, 14/12/2026). So nessas OPER SPM: nas outras o robo passa pelo campo sem mexer.
-# A coluna NAT OPER da planilha e opcional; preenchida num item da 542 ou 599, so confere.
+# Coluna NAT OPER (opcional) preenchida vale sobre a regra, em qualquer OPER SPM (usuario, 14/12/2026).
 UF_SC = "42"
 OPER_COM_NAT = "542"
 NAT_POR_OPER = {"542": ("1949", "2949"), "599": ("1102", "2102")}  # (dentro de SC, fora)
 TITULO_NAT_OPER = "NAT OPER"
-# coluna CD EMPRESA (opcional; usuario, 26/11/2026): preenchida, a OPER SPM sai dela e a coluna OPER SPM e ignorada
+# coluna CD EMPRESA (opcional; usuario, 26/11/2026): so vale com a OPER SPM em branco (usuario, 14/12/2026: o preenchido
+# na planilha manda)
 TITULO_CD_EMPRESA = "CD EMPRESA"
 OPER_POR_EMPRESA = {"30": "542", "36": "536"}
 
@@ -229,10 +230,12 @@ def ler_planilha(caminho):
             if r[campo] and not re.fullmatch(r"[0-9A-Za-z.\-]+", r[campo]):
                 problemas.append(f"{TITULOS[campo]} com caracteres invalidos: {r[campo]!r}")
         empresa = core.texto(bruto.get("cd_empresa"))
-        if empresa:  # CD EMPRESA preenchido manda na OPER SPM (a da planilha e ignorada)
+        if empresa and not r["oper"]:  # OPER SPM preenchida manda; o CD EMPRESA so completa a que esta em branco
             r["oper"] = OPER_POR_EMPRESA.get(empresa, "")
             if not r["oper"]:
                 problemas.append(f"{TITULO_CD_EMPRESA} {empresa!r} sem OPER SPM definida (30 = 542, 36 = 536)")
+        if r["nat_oper_planilha"] and not re.fullmatch(r"\d{4}", r["nat_oper_planilha"]):
+            problemas.append(f"{TITULO_NAT_OPER} inválido: {r['nat_oper_planilha']!r} (use 4 dígitos)")
         erros += [f"linha {numero}: {p}" for p in problemas if p]
         registros.append(r)
     return registros, erros
@@ -267,9 +270,9 @@ def agrupar_notas(registros):
                 titulo = TITULOS["filial" if campo.startswith("filial") else campo]
                 erros.append(f"linha {r['linha']}: {titulo} diferente da 1a linha da mesma nota ({r[campo]} x {nota[campo]})")
         nota["itens"].append(r)
-    for nota in notas:  # o Nat Oper sai da chave da nota (item com a chave em branco = o da nota de cima)
+    for nota in notas:  # Nat Oper: o da planilha; em branco, pela chave da nota (chave em branco = a da nota de cima)
         for r in nota["itens"]:
-            r["nat_oper"] = nat_oper_da_chave(nota["chave"], r["oper"])
+            r["nat_oper"] = r.get("nat_oper_planilha") or nat_oper_da_chave(nota["chave"], r["oper"])
     return notas, erros
 
 
@@ -286,12 +289,6 @@ def validar(registros, notas):
             for campo in ("item", "oper", "qtd", "unit"):
                 if not r[campo]:
                     erros.append(f"linha {r['linha']}: {TITULOS[campo]} em branco")
-            planilha = r.get("nat_oper_planilha")
-            if planilha and r["nat_oper"] and planilha != r["nat_oper"]:  # so nas OPER SPM de NAT_POR_OPER
-                dentro, fora = NAT_POR_OPER[r["oper"]]
-                erros.append(f"linha {r['linha']}: {TITULO_NAT_OPER} {planilha} não confere com a CHAVE NF (emitente "
-                             f"{'de SC' if r['nat_oper'] == dentro else 'fora de SC'}: {r['nat_oper']}; dentro de SC "
-                             f"{dentro}, fora {fora})")
             terceiro, aliquota = (Decimal(r.get(c) or "0") for c in ("icms_terceiro", "aliquota_icms"))
             if (terceiro != 0) != (aliquota != 0):
                 erros.append(f"linha {r['linha']}: {TITULOS['icms_terceiro']} e {TITULOS['aliquota_icms']} precisam ser os dois 0 "
@@ -1242,7 +1239,7 @@ class Execucao0236:
         raise Travou(alvo, f"não cheguei no campo {NOME[alvo]} com {limite} Enter depois do {NOME[campo]}{self.local(foco)}")
 
     def sair_do_nat_oper(self, foco, quantos):
-        """Enter depois do Nat Oper digitado (OPER SPM 542 ou 599). O SRP pode abrir a janela "Natureza de Operacao" (lista
+        """Enter depois do Nat Oper digitado (NAT OPER da planilha, ou OPER SPM 542/599). O SRP pode abrir a janela "Natureza de Operacao" (lista
         de valores) e o ciano fica parado no Nat Oper por tras dela: por isso aqui se olha a barra azul de janela a cada
         captura, em vez do `aguardar` (que so esperaria o foco andar). Janela: `fechar_natureza` (OK). Depois, se o foco
         ficou no Nat Oper, Enter ate o Qtd.Fiscal (`ir_ate`); se andou, o laco dos itens confere a coluna."""
@@ -2181,7 +2178,7 @@ class Execucao0236:
                                     raise Travou(campo, f"o cursor não está na coluna {NOME[campo]} (título acima: '{titulo}')")
                             if campo != "nat_oper":
                                 self.digitar(r[campo], campo)
-                            elif r[campo]:  # 542/599: o SRP ja traz um Nat Oper; apagar e digitar o certo
+                            elif r[campo]:  # o SRP ja traz um Nat Oper; apagar e digitar o nosso
                                 self.limpar_campo(campo)
                                 self.digitar(r[campo], campo)
                             else:  # outra operacao: segue para o Qtd.Fiscal sem mexer no Nat Oper
