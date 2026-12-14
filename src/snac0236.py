@@ -39,8 +39,6 @@ VALORES = ("valor_total", "qtd", "unit", "icms", "icms_terceiro", "aliquota_icms
 UF_SC = "42"
 OPER_COM_NAT = "542"
 NAT_POR_OPER = {"542": ("1949", "2949"), "599": ("1102", "2102")}  # (dentro de SC, fora)
-# Qtd Fiscal que o SRP exige na OPER SPM (usuario, 14/12/2026: sem .0100 o botao Rateio nao funciona na 599)
-QTD_POR_OPER = {"599": "0.01"}
 TITULO_NAT_OPER = "NAT OPER"
 # coluna CD EMPRESA (opcional; usuario, 26/11/2026): so vale com a OPER SPM em branco (usuario, 14/12/2026: o preenchido
 # na planilha manda)
@@ -240,7 +238,6 @@ def ler_planilha(caminho):
             r["oper"] = OPER_POR_EMPRESA.get(empresa, "")
             if not r["oper"]:
                 problemas.append(f"{TITULO_CD_EMPRESA} {empresa!r} sem OPER SPM definida (30 = 542, 36 = 536)")
-        r["qtd"] = QTD_POR_OPER.get(r["oper"], r["qtd"])  # vale sobre a QTD FISCAL da planilha
         if r["nat_oper_planilha"] and not re.fullmatch(r"\d{4}", r["nat_oper_planilha"]):
             problemas.append(f"{TITULO_NAT_OPER} inválido: {r['nat_oper_planilha']!r} (use 4 dígitos)")
         for campo in ("serie_ref", "nf_ref"):
