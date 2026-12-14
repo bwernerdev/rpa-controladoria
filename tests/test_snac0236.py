@@ -67,6 +67,7 @@ PALAVRAS_DIF = [p for p in PALAVRAS_542 if p[2] != 600] + [
     ("108", 110, 600, 25, 12), ("DIF.", 150, 600, 30, 12), ("ALIQUOTAS", 185, 600, 75, 12),
     ("ICMS", 150, 630, 35, 12), ("S/", 190, 630, 15, 12), ("TRANSFERENCIA", 210, 630, 100, 12)]
 SUCESSO = [(p, 300 + 80 * i, 450, 75, 12) for i, p in enumerate(["Documento", "Integrado", "com", "Sucesso."])]
+NEGOCIO = [(p, 300 + 90 * i, 450, 80, 12) for i, p in enumerate(["ERRO", "ACNC9003", "NEGOCIO", "INVALIDO"])]
 BOTAO_AJUSTAR = (800, 700, 860, 712)
 JA_EXISTE = [(p, 300 + 70 * i, 450, 65, 12) for i, p in enumerate(
     ["Documento", "Recebimento", "184598", "já", "existe,", "foi", "integrado", "no", "sistema", "em", "15/10/2010"])] + [("OK", 700, 700, 20, 12)]
@@ -132,6 +133,7 @@ class SRP0236:
         # janela "Nota fiscal de referencia do faturamento" depois do 1o Integrar (SRP real, 05/11/2026)
         self.com_referencia, self.referencia, self.sem_ok_ref = False, False, False  # sem_ok_ref: OCR nao le o OK
         self.ok_referencia, self.enters_referencia = 0, 0
+        self.com_negocio, self.negocio, self.negocio_ok = 0, False, 0  # erro depois do Integrar
         self.ref_no_caminho = None  # Enter depois do Frete em que abre a janela da NF de referencia (SRP real, 05/11/2026)
         self.selecionado = True
         # janela "Valor Calculado para Documento" logo depois do 1o Integrar (SRP real, 06/11/2026): Ajustar segue com o
@@ -208,7 +210,8 @@ class SRP0236:
     def janela_por_cima(self):
         if self.escondida:
             return False
-        return (self.janela_extra or self.frm or self.natureza or self.ja_existe or self.referencia or self.acessoria or self.aviso_frete
+        return (self.negocio or self.janela_extra or self.frm or self.natureza or self.ja_existe or self.referencia or self.acessoria
+                or self.aviso_frete
                 or self.resumo
                 or self.ltcc or self.sucesso)
 
@@ -221,7 +224,7 @@ class SRP0236:
                 + ([p for p in REFERENCIA if not (self.sem_ok_ref and p[0] == "OK")] if self.referencia else [])
                 + (acessoria(*self.acessoria) if self.acessoria else []) + (AVISO if self.aviso_frete else [])
                 + (RESUMO if self.resumo else []) + (LTCC if self.ltcc else [])
-                + (SUCESSO if self.sucesso else []))
+                + (SUCESSO if self.sucesso else []) + (NEGOCIO if self.negocio else []))
 
     def barras(self, imagem):
         self.leituras += 1
@@ -278,6 +281,9 @@ class SRP0236:
                 return
             if texto == "{ENTER}" and self.ltcc:  # no SRP real o Enter roda sem fim nessa janela
                 self.enter_no_ltcc += 1
+                return
+            if texto == "{ENTER}" and self.negocio:  # OK no erro: tela limpa, nao integrada
+                self.negocio, self.negocio_ok, self.indice = False, self.negocio_ok + 1, 1
                 return
             if texto == "{ENTER}" and self.sucesso:  # OK no "Integrado com Sucesso": tela vazia, foco no CNPJ
                 self.sucesso, self.sucessos, self.indice = False, self.sucessos + 1, 1
@@ -394,6 +400,8 @@ class SRP0236:
                     self.indice, self.alerta = 0, False
                     return
                 self.integradas.append(self.atual)
+                if self.com_negocio:
+                    self.com_negocio, self.negocio = self.com_negocio - 1, True
                 self.referencia = self.com_referencia
                 self.acessoria = self.com_acessoria
                 self.aviso_frete = self.avisos_no_1o  # janelas logo depois do 1o Integrar (sem o 2o)
@@ -1401,6 +1409,17 @@ class Fluxo(unittest.TestCase):
     def test_janela_negocio_invalido(self):
         texto = snac0236.normalizar("Atenção snac9017(3):ERRO ACNC9003 : EMP-30 CCU-4940 NEGOCIO INVALIDO P/FILIAL/CCU OK")
         self.assertEqual(snac0236.janelas_no_texto(texto), ["negocio"])
+
+    def test_negocio_invalido_marca_erro_e_segue_para_a_proxima_nota(self):
+        srp = SRP0236()
+        srp.com_negocio = 1
+        with ambiente(srp) as pasta:
+            _codigo, avisos, estados = rodar(srp, [nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])])
+            log = core.sem_acentos(next(pasta.glob("*snac0236.log")).read_text(encoding="utf-8"))
+        self.assertEqual(srp.negocio_ok, 1, avisos)
+        self.assertIn("NAO integrada", log)
+        self.assertEqual([i["item0"] for i in srp.integradas], ["900135", "900266"], log)
+        self.assertIn((2, "erro"), estados)
 
     def test_nf_referencia_entre_o_frete_e_o_item(self):
         srp = SRP0236()
