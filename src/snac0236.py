@@ -1222,17 +1222,46 @@ class Execucao0236:
         valores = (("cnpj_ref", chave[6:14]), ("filial_ref", chave[14:18]), ("serie_ref", r["serie_ref"]),
                    ("nf_ref", r["nf_ref"]))
         for indice, (campo, valor) in enumerate(valores):
-            if foco is None:
-                raise Travou("oper", f"o cursor sumiu antes do {NOME[campo]} na Nota Fiscal de Referência")
             self.digitar(valor, campo)
             if indice < len(valores) - 1:
-                foco = self.enters(campo, 1, foco)
-        self.fechar_referencia(core.capturar(self.janela), area)
-        novo = aguardar(self.janela, foco, self.render, self.fixos)
-        if novo in (None, "aviso"):
-            raise Travou("oper", "depois do OK na Nota Fiscal de Referência "
-                         + ("apareceu um aviso do SRP" if novo == "aviso" else "a tela não mudou"))
-        return novo if isinstance(novo, tuple) else None
+                foco = self.enter_na_referencia(campo, foco)
+        # teclado, sem a posicao guardada do OK (e a da janela do faturamento): 1o Enter vai ao OK, 2o aperta
+        for vez in range(2):
+            self.checar_parada()
+            self.devagar(f"Enter {vez + 1} de 2 na Nota Fiscal de Referência (OK)")
+            core.send_keys("{ENTER}", pause=0.03)
+            prazo = time.time() + (1.0 if vez == 0 else self.render)
+            while barras_dialogo(core.capturar(self.janela)) and time.time() < prazo:
+                self.checar_parada()
+                time.sleep(0.05)
+            if not barras_dialogo(core.capturar(self.janela)):
+                break
+        else:
+            raise Travou("oper", "a Nota Fiscal de Referência não fechou" + self.diagnostico("oper"))
+        novo = aguardar(self.janela, None, self.render, self.fixos)
+        # so segue se o cursor voltou para a Oper SPM ou a Nat Oper: mais Enter as cegas pula campos (14/12/2026)
+        if not isinstance(novo, tuple) or all(posicao_ok(c, novo, self.rotulos, None, self.lidas) is False
+                                              for c in ("oper", "nat_oper")):
+            raise Travou("oper", "depois da Nota Fiscal de Referência o cursor não voltou para a Oper SPM nem para a Nat Oper"
+                         + self.local(novo if isinstance(novo, tuple) else None) + self.diagnostico("oper"))
+        self.registrar(f"  NF de referência do SNAC preenchida: foco={novo}", mostrar=False)
+        return novo
+
+    def enter_na_referencia(self, campo, foco):
+        """Enter na janela do SNAC ate o cursor mudar de campo: compara a borda direita e a linha, porque o texto
+        digitado encurta o ciano pela esquerda e passava por "cursor andou" (log de 14/12/2026, Serie)."""
+        self.checar_parada()
+        self.devagar(f"Enter depois do {NOME[campo]}")
+        core.send_keys("{ENTER}", pause=0.03)
+        prazo = time.time() + self.render
+        while time.time() < prazo:
+            self.checar_parada()
+            atual, _aviso = ler_estado(self.janela, self.fixos, core.capturar(self.janela))
+            if atual and (abs(atual[2] - foco[2]) > 5 or abs(atual[1] - foco[1]) > 5):
+                self.registrar(f"  Enter depois do {NOME[campo]}: foco={atual}", mostrar=False)
+                return atual
+            time.sleep(0.05)
+        raise Travou("oper", f"o cursor não saiu do {NOME[campo]} na Nota Fiscal de Referência" + self.diagnostico("oper"))
 
     def diagnostico(self, campo):
         """Quando o cursor prende: texto da janela do SRP por cima (barra azul), se houver, e um print da janela do

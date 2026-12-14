@@ -668,22 +668,37 @@ class CdEmpresa(unittest.TestCase):
 class ReferenciaSnac(unittest.TestCase):
     """Janela "Nota Fiscal de Referencia do SNAC" depois da OPER SPM 599 (14/12/2026)."""
 
-    def abrir(self, r, texto="Nota Fiscal de Referência do SNAC"):
-        robo = mock.Mock(tesseract="t", janela=None, render=1, fixos=(), ref_atual=(CHAVE_A, r))
-        robo.enters.side_effect = lambda campo, quantos, foco: (foco[0], foco[1] + 30, foco[2], foco[3] + 30)
+    def abrir(self, r, texto="Nota Fiscal de Referência do SNAC", volta=(550, 525, 600, 539), coluna=True):
+        robo = mock.Mock(tesseract="t", janela=None, render=1, fixos=(), ref_atual=(CHAVE_A, r), rotulos={}, lidas=[])
+        robo.local.return_value = robo.diagnostico.return_value = ""
+        robo.enter_na_referencia.side_effect = lambda campo, foco: (foco[0], foco[1] + 30, foco[2], foco[3] + 30)
         palavras = [(p, 0, 0, 1, 1) for p in texto.split()]
         with mock.patch.object(core, "capturar"), mock.patch.object(core, "palavras_tela", return_value=palavras), \
-             mock.patch.object(snac0236, "barras_dialogo", return_value=[(0, 0, 500, 20)]), \
+             mock.patch.object(core, "send_keys") as teclas, \
+             mock.patch.object(snac0236, "barras_dialogo", side_effect=[[(0, 0, 500, 20)], [], []]), \
              mock.patch.object(snac0236, "area_dialogo", return_value=(0, 0, 500, 400)), \
-             mock.patch.object(snac0236, "aguardar", return_value=(600, 500, 640, 515)):
+             mock.patch.object(snac0236, "posicao_ok", return_value=coluna), \
+             mock.patch.object(snac0236, "aguardar", return_value=volta):
             foco = snac0236.Execucao0236.janela_snac(robo, (100, 100, 200, 115))
+        self.teclas = teclas.call_count
         return robo, foco
 
     def test_preenche_cnpj_serie_documento(self):
         robo, foco = self.abrir({"serie_ref": "602", "nf_ref": "450436"})
         self.assertEqual([c.args[0] for c in robo.digitar.call_args_list], [CHAVE_A[6:14], CHAVE_A[14:18], "602", "450436"])
-        robo.fechar_referencia.assert_called_once()
-        self.assertEqual(foco, (600, 500, 640, 515))
+        self.assertEqual((self.teclas, foco), (1, (550, 525, 600, 539)))
+
+    def test_cursor_fora_da_oper_e_da_nat_oper_pausa(self):
+        with self.assertRaises(snac0236.Travou):
+            self.abrir({"serie_ref": "602", "nf_ref": "450436"}, coluna=False)
+
+    def test_texto_digitado_nao_conta_como_cursor_andando(self):
+        robo = mock.Mock(janela=None, render=1, fixos=())
+        caixas = [((274, 422, 291, 436), False), ((397, 422, 553, 436), False)]  # Serie encurtada, depois Documento
+        with mock.patch.object(core, "capturar"), mock.patch.object(core, "send_keys"), \
+             mock.patch.object(snac0236, "ler_estado", side_effect=caixas):
+            foco = snac0236.Execucao0236.enter_na_referencia(robo, "serie_ref", (251, 422, 291, 436))
+        self.assertEqual(foco, (397, 422, 553, 436))
 
     def test_sem_as_colunas_pausa_sem_digitar(self):
         with self.assertRaises(snac0236.Travou):
