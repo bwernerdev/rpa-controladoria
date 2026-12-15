@@ -214,6 +214,7 @@ def ler_planilha(caminho):
         # nota lancada com "." na Serie: o robo pinta com VERDE_SERIE_PONTO (o app mostra outro verde na tabela)
         r["serie_ponto"] = r["verde"] and any(_cor_rgb(getattr(c, "fill", None)) == core.VERDE_SERIE_PONTO
                                               for c in preenchidas)
+        r["negocio"] = bool(preenchidas) and all(_cor_rgb(getattr(c, "fill", None)) == core.COR_NEGOCIO for c in preenchidas)
         problemas = []
         r["chave"], erro = formatar_chave(bruto["chave"])
         problemas.append(erro)
@@ -1122,7 +1123,7 @@ class Execucao0236:
     Os parametros e o estado que as etapas dividem ficam em self; cada etapa e um metodo; `rodar` e o laco."""
 
     def __init__(self, notas, janela_trecho, pausa, render, espera, parar, aviso, estado=None, retomar=None, intervalo=0,
-             serie_ponto=None, pausar=None):
+             serie_ponto=None, pausar=None, negocio=None):
         self.notas = notas
         self.janela_trecho = janela_trecho
         self.pausa = pausa
@@ -1134,6 +1135,7 @@ class Execucao0236:
         self.retomar = retomar
         self.intervalo = intervalo
         self.serie_ponto = serie_ponto
+        self.negocio = negocio  # negocio(linhas): nota com o erro "Negocio invalido" (a planilha e pintada de outra cor)
         self.pausar = pausar
 
     def registrar(self, texto, mostrar=True):
@@ -2010,8 +2012,8 @@ class Execucao0236:
         "Documento Integrado com Sucesso." -> Enter (OK) e acaba. Sem nenhuma dessas janelas: espera ate
         ESPERA_JANELA_INTEGRAR s a 1a janela aparecer (`esperar_janela`, 24/11/2026) e so entao Enter, ate
         ENTERS_DEPOIS_INTEGRAR, e depois Integrar de novo. Janela ja tratada que continua aberta: espera, sem Enter.
-        Devolve 0 (nao achei o Integrar), 1 (nao achei o 2o Integrar), 2 (sem "Integrado com Sucesso") ou 3 (sucesso, ou
-        o erro "Negocio invalido", que conta como integrado)."""
+        Devolve 0 (nao achei o Integrar), 1 (nao achei o 2o Integrar), 2 (sem "Integrado com Sucesso"), 3 (sucesso) ou
+        4 (erro "Negocio invalido": o robo da OK, marca Erro e segue para a proxima nota)."""
         if not self.clicar_integrar(nota, 1):
             return 0
         if not self.tesseract:
@@ -2115,10 +2117,8 @@ class Execucao0236:
                           "achei o Integrar de novo. Termine a integração no SRP.")
                 return 1
             cliques, desde_clique = 2, 0
-        if erros_negocio:  # usuario, 14/12/2026: com esse erro o documento conta como integrado
-            self.registrar(f"Nota ...{nota['chave'][-6:]}: o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU', dei OK; conto como "
-                           "Documento Integrado.")
-            return 3
+        if erros_negocio:
+            return 4
         self.registrar(f"Nota ...{nota['chave'][-6:]}: não vi a mensagem 'Documento Integrado com Sucesso'"
                   + (f" (janela ainda aberta: {', '.join(janelas)})" if janelas else "") + ". Confira no SRP.")
         return 2
@@ -2328,6 +2328,17 @@ class Execucao0236:
                     self.marcar(linhas, "ok")
                     continue
                 cliques = self.integrar(nota)
+                if cliques == 4:  # erro "Negocio invalido": segue, mas a nota fica Erro e pintada de outra cor (15/12/2026)
+                    self.registrar(f"{etiqueta}: o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' (dei OK); nota marcada como Erro.")
+                    if self.negocio:
+                        self.negocio(linhas)
+                    self.marcar(linhas, "erro")
+                    if ultima:
+                        break
+                    foco = self.ir_para_chave() or self.esperar_na_chave(
+                        "PAUSADO: não cheguei na Chave Acesso NF-e. Limpe a tela, deixe o cursor nela e clique em Continuar.",
+                        [self.notas[numero]["itens"][0]["linha"]])
+                    continue
                 clicou = cliques >= 2
                 self.registrar(f"OK {etiqueta}: {len(linhas)} item(ns) em {time.time() - t0:.1f}s" +
                           ("; integrada com sucesso." if cliques == 3 else "."))
@@ -2379,7 +2390,7 @@ class Execucao0236:
 
 
 def executar(notas, janela_trecho, pausa, render, espera, parar, aviso, estado=None, retomar=None, intervalo=0,
-             serie_ponto=None, pausar=None):
+             serie_ponto=None, pausar=None, negocio=None):
     """Preenche as notas no SRP. `serie_ponto(linhas)`: chamado antes de marcar 'ok' a nota em que o robo pos "." na
     Serie (janela "ja existe"). `intervalo` (s): espera extra antes de cada acao (digitar, Enter, Integrar) e narra a
     acao no console, para o usuario acompanhar o percurso nos testes (0 = velocidade normal). `estado(linha, nome)` por
@@ -2388,4 +2399,4 @@ def executar(notas, janela_trecho, pausa, render, espera, parar, aviso, estado=N
     F9; v1.14.0): pausa entre uma nota integrada e a proxima, com o cursor na Chave. Devolve 0 se concluiu."""
     return Execucao0236(notas=notas, janela_trecho=janela_trecho, pausa=pausa, render=render, espera=espera,
                         parar=parar, aviso=aviso, estado=estado, retomar=retomar, intervalo=intervalo,
-                        serie_ponto=serie_ponto, pausar=pausar).rodar()
+                        serie_ponto=serie_ponto, pausar=pausar, negocio=negocio).rodar()

@@ -13,6 +13,7 @@ import snac0236
 import visual
 from core import (
     ABA_LANCADOS,
+    COR_NEGOCIO,
     VERDE_CONCLUIDA,
     VERDE_SERIE_PONTO,
     VK_F8,
@@ -66,6 +67,7 @@ class Pagina0236(Pagina):
         self.fila_pintar, self.pintadas, self.avisou_excel = queue.Queue(), set(), False
         # linhas das notas lancadas com "." na Serie (janela "ja existe"; usuario, 09/11/2026): outro verde e comentario
         self.serie_ponto = set()
+        self.negocio = set()  # linhas das notas com o erro "Negocio invalido" (pintadas de COR_NEGOCIO)
         self.trava_pintura = threading.Lock()  # o pintor (thread) e o Conferir/Iniciar nao gravam ao mesmo tempo
         threading.Thread(target=self._pintor, daemon=True).start()
         app.after(100, self._drenar)
@@ -241,6 +243,8 @@ class Pagina0236(Pagina):
         nome = self.estados.get(linha, "pendente")
         if nome == "ok" and linha in self.serie_ponto:
             return visual.ESTADOS["ok"] + ", Série com '.'"
+        if nome == "erro" and linha in self.negocio:
+            return visual.ESTADOS["erro"] + ": Negócio inválido"
         return visual.ESTADOS[nome]
 
     def _tags(self, linha, zebra):
@@ -286,8 +290,10 @@ class Pagina0236(Pagina):
         if self.erros:
             return texto + f", {qtd(len(self.erros), 'erro', 'erros')} na planilha"
         feitas = sum(1 for n in self.notas if all(self.estados.get(r["linha"]) == "ok" for r in n["itens"]))
+        com_erro = sum(1 for n in self.notas if all(r["linha"] in self.negocio for r in n["itens"]))
         return texto + (f", {qtd(feitas, 'concluída', 'concluídas')}, "
-                       f"{qtd(len(self.notas) - feitas, 'pendente', 'pendentes')}")
+                       + (f"{qtd(com_erro, 'com erro (Negócio inválido)', 'com erro (Negócio inválido)')}, " if com_erro else "")
+                       + f"{qtd(len(self.notas) - feitas - com_erro, 'pendente', 'pendentes')}")
 
     def _atualizar_resumo(self):
         try:
@@ -371,6 +377,8 @@ class Pagina0236(Pagina):
         self.app._lembrar_planilha("ultima_0236", caminho)  # atalho "Abrir a ultima" na tela sem planilha
         self.pintadas = set()
         self.serie_ponto = {r["linha"] for r in registros if r.get("serie_ponto")}  # o verde mais escuro da planilha
+        self.negocio = {r["linha"] for r in registros if r.get("negocio")}  # ja deram o erro: o robo pula
+        self.estados.update(dict.fromkeys(self.negocio, "erro"))
         self.escrever(f"Planilha {Path(caminho).name}: {len(notas)} nota(s), {len(registros)} item(ns).")
         # notas ja pintadas de verde na planilha = ja feitas: o robo pula e segue pelas outras (usuario, 06/11/2026)
         verdes, partidas = [], []
@@ -416,7 +424,8 @@ class Pagina0236(Pagina):
         return sum(1 for r in self.registros if self.estados.get(r["linha"]) == "ok")
 
     def _pendentes(self):
-        return [n for n in self.notas if any(self.estados.get(r["linha"]) != "ok" for r in n["itens"])]
+        return [n for n in self.notas if any(self.estados.get(r["linha"]) != "ok" for r in n["itens"])
+                and not all(r["linha"] in self.negocio for r in n["itens"])]  # com erro "Negocio invalido": pula
 
     def _limite_nfs(self):
         """Quantidade de NFs digitada (None = vazio ou 0 = todas)."""
@@ -570,7 +579,8 @@ class Pagina0236(Pagina):
             snac0236.executar(notas, janela_trecho=JANELA_SRP, pausa=PAUSA_TECLAS, render=RENDER, espera=ESPERA,
                               parar=self.parar, aviso=self.fila.put, estado=self._avisar_estado, retomar=self.retomar,
                               intervalo=intervalo, pausar=self.pausar,
-                              serie_ponto=lambda linhas: self.fila.put(("serie_ponto", tuple(linhas))))
+                              serie_ponto=lambda linhas: self.fila.put(("serie_ponto", tuple(linhas))),
+                              negocio=lambda linhas: self.fila.put(("negocio", tuple(linhas))))
         finally:
             self.fila.put(("fim",))
 
@@ -592,6 +602,16 @@ class Pagina0236(Pagina):
         self.app._atualizar_botoes()
         self._fim()
         visual.piscar_barra(self.app)
+
+    def _ao_negocio(self, linhas):
+        """Nota com o erro "Negocio invalido": pinta de COR_NEGOCIO (sem copiar para a aba Lancados) e comenta na CHAVE NF."""
+        self.negocio.update(linhas)
+        for linha in linhas:
+            self._atualizar_linha(linha)
+        if self.caminho:
+            texto = (f"Robô SRP ({datetime.now():%d/%m/%Y %H:%M}): o SRP deu o erro ACNC9003, NEGÓCIO INVÁLIDO "
+                     "P/FILIAL/CCU, depois do Integrar.")
+            self.fila_pintar.put((self.caminho, list(linhas), COR_NEGOCIO, {linhas[0]: texto}, {}))
 
     def _ao_serie_ponto(self, linhas):
         self.serie_ponto.update(linhas)
@@ -754,11 +774,12 @@ class Pagina0236(Pagina):
         for (caminho, cor), (linhas, comentarios, lancados) in juntos.items():
             lista = ", ".join(str(n) for n in sorted(linhas))
             serie = " (verde mais escuro e comentário na CHAVE NF: '.' na Série)" if cor == VERDE_SERIE_PONTO else ""
+            tom = "vermelho (Negócio inválido)" if cor == COR_NEGOCIO else "verde"
             avisos = []
             try:
                 como = pintar_linhas(caminho, linhas, cor, comentarios, lancados, avisos)
             except Exception as erro:  # pintar nunca para o robo
-                self._avisar_pintura(f"Aviso: não pintei de verde a(s) linha(s) {lista} na planilha "
+                self._avisar_pintura(f"Aviso: não pintei de {tom} a(s) linha(s) {lista} na planilha "
                                      f"{Path(caminho).name} ({erro}).")
                 continue
             if como == "excel" and not self.avisou_excel:
@@ -768,12 +789,13 @@ class Pagina0236(Pagina):
             if caminho == self.caminho:  # a planilha carregada passa a ter essas linhas verdes (o Iniciar compara)
                 for r in self.registros:
                     if r["linha"] in linhas:
-                        r["verde"] = True
+                        r["verde"] = cor != COR_NEGOCIO
+                        r["negocio"] = cor == COR_NEGOCIO
                         r["serie_ponto"] = cor == VERDE_SERIE_PONTO
             for aviso in avisos:
                 self._avisar_pintura(f"Aviso: {aviso}.")
-            copiadas = f" e copiada(s) para a aba {ABA_LANCADOS}" if not avisos else ""
-            self._avisar_pintura(f"  Planilha: linha(s) {lista} pintada(s) de verde{serie}{copiadas}"
+            copiadas = f" e copiada(s) para a aba {ABA_LANCADOS}" if not avisos and cor != COR_NEGOCIO else ""
+            self._avisar_pintura(f"  Planilha: linha(s) {lista} pintada(s) de {tom}{serie}{copiadas}"
                                  + (" (no Excel aberto, falta salvar)" if como == "excel" else " (arquivo gravado)"))
 
     def _avisar_pintura(self, texto):

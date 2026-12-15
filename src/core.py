@@ -626,6 +626,9 @@ VERDE_CONCLUIDA = "C6EFCE"  # o verde do estilo "Bom" do Excel
 # nota lancada com "." na Serie (o SRP disse que o documento ja existia; usuario, 09/11/2026): verde mais escuro
 # ("Verde, Enfase 6, 40% mais claro" do Excel; ainda conta como verde = feita ao recarregar) e comentario na CHAVE NF
 VERDE_SERIE_PONTO = "A9D08E"
+# nota com o erro "Negocio invalido" depois do Integrar (usuario, 15/12/2026): o robo segue, marca Erro e pinta desta cor
+# (o "Ruim" do Excel; nao e verde: ao recarregar o app nao a conta como feita, mas a pula, `negocio` do registro)
+COR_NEGOCIO = "FFC7CE"
 
 
 def cores_do_tema(xml):

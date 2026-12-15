@@ -1441,18 +1441,34 @@ class Fluxo(unittest.TestCase):
         texto = snac0236.normalizar("Atenção snac9017(3):ERRO ACNC9003 : EMP-30 CCU-4940 NEGOCIO INVALIDO P/FILIAL/CCU OK")
         self.assertEqual(snac0236.janelas_no_texto(texto), ["negocio"])
 
-    def test_negocio_invalido_conta_como_integrado(self):
+    def test_negocio_invalido_marca_erro_pinta_e_segue(self):
         srp = SRP0236()
         srp.com_negocio = 1
+        pintar = []
         with ambiente(srp) as pasta:
-            _codigo, avisos, estados = rodar(srp, [nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])])
+            avisos, estados = [], []
+            retomar = threading.Event()
+            with mock.patch.object(snac0236.time, "sleep", lambda s: None if s >= 0.1 else threading.Event().wait(s)):
+                snac0236.executar([nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])], "Desktop Viewer", 0, 0.3, 0,
+                                  threading.Event(), avisos.append, lambda linha, nome: estados.append((linha, nome)), retomar,
+                                  negocio=pintar.append)
             log = core.sem_acentos(next(pasta.glob("*snac0236.log")).read_text(encoding="utf-8"))
-        self.assertEqual(srp.negocio_ok, 1, avisos)
-        self.assertIn("conto como Documento Integrado", log)
-        self.assertIn("integrada com sucesso.", log)
+        self.assertEqual((srp.negocio_ok, pintar), (1, [[2]]), log)
+        self.assertIn((2, "erro"), estados)
+        self.assertNotIn("OK Nota ...000" + CHAVE_A[-3:] + " (linha 2)", log)
         self.assertEqual([i["item0"] for i in srp.integradas], ["900135", "900266"], log)
-        self.assertIn((2, "ok"), estados)
-        self.assertNotIn((2, "erro"), estados)
+
+    def test_planilha_com_a_cor_do_erro_e_pulada(self):
+        from openpyxl.styles import PatternFill
+        caminho = Planilha.gravar(self, [[CHAVE_A, "30 46", "01/11/2026", 10, "CIF", 900135,
+                                          5101, 1, 1, 0, 0, 0]])
+        from openpyxl import load_workbook
+        wb = load_workbook(caminho)
+        for celula in wb.active[2]:
+            celula.fill = PatternFill("solid", fgColor=core.COR_NEGOCIO)
+        wb.save(caminho)
+        registros, _notas, erros = snac0236.carregar(caminho)
+        self.assertEqual((erros, registros[0]["negocio"], registros[0]["verde"]), ([], True, False))
 
     def test_nf_referencia_entre_o_frete_e_o_item(self):
         srp = SRP0236()
