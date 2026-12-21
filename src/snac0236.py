@@ -243,8 +243,8 @@ def ler_planilha(caminho):
             problemas.append(f"{TITULO_NAT_OPER} inválido: {r['nat_oper_planilha']!r} (use 4 dígitos)")
         for campo in ("serie_ref", "nf_ref"):
             r[campo] = core.texto(bruto.get(campo))
-            if r[campo] and not r[campo].isdigit():
-                problemas.append(f"{NOME[campo]} inválido: {r[campo]!r} (use só números)")
+            if r[campo] and not re.fullmatch(r"[0-9A-Za-z]+", r[campo]):
+                problemas.append(f"{NOME[campo]} inválido: {r[campo]!r} (use só letras e números)")
         erros += [f"linha {numero}: {p}" for p in problemas if p]
         registros.append(r)
     return registros, erros

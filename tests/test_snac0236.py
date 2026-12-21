@@ -768,6 +768,17 @@ class NatOper(unittest.TestCase):
         wb.save(caminho)
         return caminho
 
+    def test_serie_e_nf_ref_com_letras(self):
+        item = [self.SC, "30 46", "01/11/2026", 10, "CIF", 900135, 542, None, 1, 1, 0, 0, 0]
+        caminho = self.gravar([item], titulo="SÉRIE NF REF")
+        from openpyxl import load_workbook
+        for valor, ok in (("A1", True), ("1.", False)):
+            wb = load_workbook(caminho)
+            wb.active["H2"] = valor
+            wb.save(caminho)
+            registros, erros = snac0236.ler_planilha(caminho)
+            self.assertEqual((registros[0]["serie_ref"], erros == []), (valor, ok))
+
     def test_regra_pela_chave(self):
         self.assertEqual(snac0236.nat_oper_da_chave(self.SC), "1949")
         self.assertEqual(snac0236.nat_oper_da_chave(self.SP), "2949")
