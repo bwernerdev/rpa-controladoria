@@ -3,10 +3,11 @@ import json
 import threading
 import time
 import unittest
+from unittest import mock
 
 from PIL import Image
 
-from simulador import SRP, ambiente, core, executar, registros
+from simulador import CENTROS, SRP, ambiente, core, executar, registros
 
 LIVRE = {"custo": False, "conta": False}
 
@@ -101,6 +102,28 @@ class PausaPorAviso(unittest.TestCase):
         self.assertEqual(valores[1]["quantidade"], "2")
         self.assertTrue(any("Ainda pausado" in a for a in avisos))
 
+    def test_foco_perdido_no_item_nunca_vale_como_linha_completa(self):
+        original, cliques, falhou = core.Execucao0234.teclar, [], []
+
+        def teclar(execucao, tipo, valor=None, **k):
+            if tipo == "tab" and not falhou:
+                falhou.append(1)
+                raise core.FocoPerdido
+            return original(execucao, tipo, valor, **k)
+
+        def reacao(srp, retomar, _linha):
+            time.sleep(0.2)
+            cliques.append(1)
+            if len(cliques) >= 3:  # so no 3o Continuar o usuario da o Tab
+                with srp.lock:
+                    srp.campo = "custo"
+            retomar.set()
+        srp = SRP([LIVRE])
+        with ambiente(srp), mock.patch.object(core.Execucao0234, "teclar", teclar):
+            codigo, avisos, _ = executar(srp, registros(1), threading.Event(), reacao)
+        self.assertEqual((codigo, len(cliques)), (0, 3), avisos)
+        self.assertEqual(srp.valores[0]["quantidade"], "1")
+
     def test_linha_completada_a_mao(self):
         def reacao(srp, retomar, _linha):
             time.sleep(0.2)
@@ -115,6 +138,42 @@ class PausaPorAviso(unittest.TestCase):
         self.assertEqual(codigo, 0)
         self.assertEqual(valores[1]["quantidade"], "5")
         self.assertEqual(valores[2], {"item": "102", "custo": "7300", "conta": "301", "quantidade": "3"})
+
+    def test_cursor_no_item_da_mesma_linha_pede_segundo_continuar(self):
+        """O usuario fecha o aviso e o cursor volta ao Item da MESMA linha: 1 Continuar nao vale como linha completada."""
+        cliques = []
+
+        def reacao(srp, retomar, _linha):
+            time.sleep(0.2)
+            cliques.append(1)
+            with srp.lock:
+                srp.recusar.clear()
+                if len(cliques) == 1:
+                    srp.campo = "item"
+                else:  # agora completa a linha
+                    srp.valores[srp.linha].update({"conta": "8712", "quantidade": "2"})
+                    srp.linha, srp.campo = srp.linha + 1, "item"
+                    srp.valores.append({})
+            retomar.set()
+        codigo, valores, avisos, _, _ = self.rodar(reacao)
+        self.assertEqual((codigo, len(cliques)), (0, 2), avisos)
+        self.assertEqual(valores[2], {"item": "102", "custo": "7300", "conta": "301", "quantidade": "3"})
+        self.assertTrue(any("mesma altura" in a for a in avisos), avisos)
+
+    def test_grade_rolada_segundo_continuar_segue(self):
+        """Grade rolada: o Item da linha seguinte fica na mesma altura; o 2o Continuar confirma (nao bloqueia)."""
+        cliques = []
+
+        def reacao(srp, retomar, _linha):
+            time.sleep(0.2)
+            cliques.append(1)
+            with srp.lock:
+                srp.recusar.clear()
+                srp.campo = "item"
+            retomar.set()
+        codigo, _, avisos, estados, _ = self.rodar(reacao)
+        self.assertEqual((codigo, len(cliques)), (0, 2), avisos)
+        self.assertEqual(estados.count((3, "pausado")), 2)
 
     def test_sem_continuar_interrompe(self):
         codigo, _, avisos, _, _ = self.rodar(None, retomar=False)
@@ -186,6 +245,92 @@ class PausaPorQuantidade(unittest.TestCase):
         self.assertIn((3, "erro"), estados)
 
 
+    def test_segue_da_caixa_nova_depois_da_pausa(self):
+        """O usuario pode deixar o cursor em outra linha: a caixa de antes da pausa nao vale mais."""
+        def reacao(srp, retomar, _linha):
+            time.sleep(0.2)
+            self.srp = srp
+            with srp.lock:
+                srp.linha += 2
+                srp.valores += [{}, {}]
+            retomar.set()
+        referencias = []
+        original = core.aguardar_mudanca
+
+        def espiar(janela, referencia, *a, **k):
+            referencias.append(referencia)
+            return original(janela, referencia, *a, **k)
+        with mock.patch.object(core, "aguardar_mudanca", espiar):
+            codigo, avisos, _ = self.rodar(reacao)
+        self.assertEqual(codigo, 0, avisos)
+        alturas = [c[1] for c in referencias[::4]]  # Item de cada linha
+        digitadas = [503 + 19 * i for i, v in enumerate(self.srp.valores) if v]  # linhas do SRP que receberam algo
+        self.assertEqual(alturas, digitadas)
+
+    def test_parar_revisa_as_conferencias_pendentes(self):
+        """Parar logo depois da linha: a quantidade errada que o OCR ainda lia nao pode ficar "ok"."""
+        parar, avisos, estados = threading.Event(), [], []
+
+        def lento(recorte, t, esperada):
+            time.sleep(0.3)
+            if esperada == 1.0:
+                return False, [10.0]
+            raise OSError("tesseract falhou")
+
+        def estado(linha, nome):
+            estados.append((linha, nome))
+            if (linha, nome) == (3, "ok"):
+                parar.set()
+        extras = {"recortar_celula": lambda janela, celula: Image.new("RGB", (90, 19)), "conferir_recorte": lento}
+        with ambiente(SRP([LIVRE] * 4), extras=extras):
+            codigo = core.executar(registros(4), "Desktop Viewer", 0, 0.3, 0, parar, avisos.append, estado, True, threading.Event())
+        self.assertEqual(codigo, 1)
+        self.assertEqual([n for linha, n in estados if linha == 2][-1], "erro", (estados, avisos))
+        self.assertEqual([n for linha, n in estados if linha == 3][-1], "erro", (estados, avisos))
+
+
+class JanelaAtiva(unittest.TestCase):
+    """Outra janela ganha o foco no meio da linha: nenhuma tecla vai para ela."""
+
+    def rodar(self, retomar, reacao=None):
+        srp = SRP([LIVRE] * 2)
+        frente = {"handle": 1}
+
+        def teclas(texto, pause=0):
+            self.assertEqual(frente["handle"], 1, "digitou fora do SRP")
+            srp.teclas(texto, pause)
+            if texto == "7300" and not srp.linha and "roubou" not in frente:
+                frente.update(handle=2, roubou=True)
+
+        def ao_pausar(srp, evento, linha):
+            frente["handle"] = 1
+            reacao(srp, evento, linha)
+        with ambiente(srp, extras={"send_keys": teclas, "handle_ativo": lambda: frente["handle"],
+                                   "mesma_janela": lambda alvo, atual: alvo == atual}):
+            return srp, *executar(srp, registros(2), retomar, ao_pausar if reacao else None)
+
+    def test_sem_continuar_interrompe(self):
+        srp, codigo, avisos, estados = self.rodar(None)
+        self.assertEqual((codigo, srp.valores), (1, [{"item": "100", "custo": "7300"}]))
+        self.assertIn((2, "erro"), estados)
+        self.assertTrue(any("foco saiu do SRP" in a for a in avisos), avisos)
+
+    def test_pausa_e_retoma_do_campo_seguinte(self):
+        def reacao(srp, evento, _linha):
+            time.sleep(0.1)
+            with srp.lock:
+                srp.campo = "conta"  # o usuario da o Tab que faltou
+            evento.set()
+        srp, codigo, avisos, _ = self.rodar(threading.Event(), reacao)
+        self.assertEqual(codigo, 0, avisos)
+        self.assertEqual(srp.valores[0], {"item": "100", "custo": "7300", "conta": "301", "quantidade": "1"})
+
+    def test_mesma_janela(self):
+        self.assertTrue(core.mesma_janela(7, 7))
+        self.assertFalse(core.mesma_janela(None, 7))
+        self.assertFalse(core.mesma_janela(7, 0))
+
+
 class ContasSuspeitas(unittest.TestCase):
     def test_avisa_conta_ja_recusada(self):
         srp = SRP([LIVRE])
@@ -217,6 +362,22 @@ class ChecagemInicial(unittest.TestCase):
         self.assertEqual(codigo, 1)
         self.assertEqual(srp.valores, [{}])
         self.assertTrue(any("coluna Quantidade" in a for a in avisos))
+
+    def test_cursor_fora_do_item_sem_o_titulo_lido_nao_digita(self):
+        """Titulo Item nao lido no OCR: a posicao dos outros titulos ja diz que o cursor nao esta no Item."""
+        srp = SRP([LIVRE])
+        srp.campo = "quantidade"
+        colunas = {c: x for c, x in CENTROS.items() if c != "item"}
+        with ambiente(srp, extras={"localizar_colunas": lambda imagem, t: colunas}):
+            codigo, avisos, _ = executar(srp, registros(1))
+        self.assertEqual((codigo, srp.valores), (1, [{}]), avisos)
+        self.assertIn("Nada foi digitado", avisos[-1])
+
+    def test_outra_janela_na_frente_nao_digita(self):
+        srp = SRP([LIVRE])
+        with ambiente(srp, extras={"titulo_janela_ativa": lambda: ""}):
+            codigo, avisos, _ = executar(srp, registros(1))
+        self.assertEqual((codigo, srp.valores), (1, [{}]), avisos)
 
     def test_sem_foco_nao_digita(self):
         srp = SRP([LIVRE])

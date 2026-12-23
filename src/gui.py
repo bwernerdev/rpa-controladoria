@@ -14,11 +14,8 @@ from PIL import ImageTk
 
 import visual
 from core import (
-    VK_F8,
-    VK_F9,
     aplicar_atualizacao,
     aplicar_sugestoes,
-    atalhos_globais,
     baixar_atualizacao,
     caminho_tesseract,
     citrix_aberto,
@@ -66,7 +63,6 @@ from visual import (
     esp,
     focavel,
     fonte,
-    piscar_barra,
     px,
     tema_do_windows,
     tipo_mensagem,
@@ -85,6 +81,10 @@ TELAS = (("snac0234", "SNAC0234", "Requisição Suprimento", "Preenchimento de r
          ("snac0236", "SNAC0236", "Documento Recebimento", "Digitação de documentos de recebimento a partir da planilha"))
 ARQUIVO_CONFIG = pasta_base() / "config.json"
 
+
+
+def com_virgula(numero):
+    return f"{numero:g}".replace(".", ",")
 
 
 def ler_config():
@@ -107,6 +107,7 @@ class App(RaizTk, Pagina):
     TELA = "SNAC0234"
     CHAVE_CONSOLE = "console_aberto"
     UNIDADE = "linha"
+    FILTROS = FILTROS
 
     @property
     def raiz(self):
@@ -126,7 +127,7 @@ class App(RaizTk, Pagina):
         esq, topo, dir_, base = area_util()
         largura, altura = min(px(880), dir_ - esq - px(20)), min(px(700), base - topo - px(50))
         self.geometry(f"{largura}x{altura}+{esq + (dir_ - esq - largura) // 2}+{topo + max((base - topo - altura) // 2 - px(15), 0)}")
-        self.minsize(px(800), px(600))
+        self._tamanho_minimo()
         self._icone = ImageTk.PhotoImage(desenhar(64))
         self.iconphoto(True, self._icone)
         self.registros, self.iids, self.estados = [], {}, {}
@@ -157,7 +158,7 @@ class App(RaizTk, Pagina):
         self.limite = tk.StringVar(value="0")
         # pausa e conferir ficam no config.json (v1.14.0); sem o Tesseract a conferencia fica desligada
         pausa = self.config_usuario.get("pausa_0234", PAUSA_PADRAO)
-        self.pausa = tk.StringVar(value=f"{pausa:g}" if isinstance(pausa, (int, float)) and 0.05 <= pausa <= 5 else f"{PAUSA_PADRAO:g}")
+        self.pausa = tk.StringVar(value=com_virgula(pausa if isinstance(pausa, (int, float)) and 0.05 <= pausa <= 5 else PAUSA_PADRAO))
         self.conferir = tk.BooleanVar(value=caminho_tesseract() is not None and bool(self.config_usuario.get("conferir_0234", True)))
         if DND_FILES:
             self.drop_target_register(DND_FILES)
@@ -375,7 +376,11 @@ class App(RaizTk, Pagina):
             self.escrever("Atualização baixada e conferida. O app vai fechar e abrir de novo na versão nova.")
             self._andamento_atualizacao("Instalando a atualização: o app fecha e abre de novo sozinho…", 1)
             self.update()
-            aplicar_atualizacao(item[1], pasta_base())
+            try:
+                aplicar_atualizacao(item[1], pasta_base())
+            except Exception as erro:  # sem isto a tela ficava presa em "Instalando…"
+                self._evento_atualizacao(("falha_atualizacao", str(erro)))
+                return
             self.after(500, self.destroy)
         elif item[0] == "falha_atualizacao":
             self.ocupado = False
@@ -422,6 +427,11 @@ class App(RaizTk, Pagina):
         visual.ESCALA = self.dpi / 96
         self.tk.call("tk", "scaling", self.dpi / 72)  # fontes em pontos acompanham o DPI
 
+    def _tamanho_minimo(self):
+        """800x600, sem passar da area util (a 125% num 1366x768, 600 pontos passavam da tela)."""
+        esq, topo, dir_, base = area_util()
+        self.minsize(min(px(800), dir_ - esq - px(20)), min(px(600), base - topo - px(50)))
+
     def _talvez_mudou_monitor(self, evento):
         """Ao arrastar para um monitor de outra escala, refaz a janela no tamanho certo (o tkinter nao faz sozinho)."""
         if evento.widget is not self:
@@ -434,7 +444,7 @@ class App(RaizTk, Pagina):
         self._aplicar_escala(novo)
         self.iids = {}
         self._construir()
-        self.minsize(px(800), px(600))
+        self._tamanho_minimo()
         self.geometry(f"{round(largura * proporcao)}x{round(altura * proporcao)}")
 
     def _construir(self):
@@ -610,18 +620,7 @@ class App(RaizTk, Pagina):
         # faixa de pausa e painel da execucao (aparecem so quando servem)
         self.area_avisos = tk.Frame(corpo, bg=COR["fundo"])
         self.area_avisos.pack(fill="x")
-        self.faixa_pausa = Cartao(self.area_avisos, bg=COR["aviso_fundo"], borda=COR["aviso_borda"])
-        textos = tk.Frame(self.faixa_pausa, bg=COR["aviso_fundo"])
-        textos.pack(side="left", fill="both", expand=True, padx=esp(4), pady=esp(3))
-        self.pausa_titulo = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["aviso"], font=fonte("subtitulo", forte=True), anchor="w")
-        self.pausa_titulo.pack(fill="x")
-        self.pausa_srp = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["texto"], font=fonte("corpo"), anchor="w",
-                                  justify="left", wraplength=px(560))
-        self.pausa_instrucao = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["suave"], font=fonte("pequeno"), anchor="w",
-                                        justify="left", wraplength=px(560))
-        self.pausa_instrucao.pack(fill="x", pady=(esp(0.5), 0))
-        self.b_continuar_faixa = Botao(self.faixa_pausa, text="Continuar", style="Primario.TButton", command=self.continuar)
-        self.b_continuar_faixa.pack(side="right", padx=esp(4))
+        self._montar_faixa(self.area_avisos)
 
         self.painel = self._cartao(self.area_avisos)
         direita = tk.Frame(self.painel, bg=COR["cartao"])
@@ -637,22 +636,7 @@ class App(RaizTk, Pagina):
         self.painel_detalhe = tk.Label(esquerda, text="", bg=COR["cartao"], fg=COR["suave"], font=fonte("pequeno"), anchor="w")
         self.painel_detalhe.pack(fill="x")
 
-        # filtros da tabela (com a contagem de cada estado)
-        filtros = self.filtros = tk.Frame(corpo, bg=COR["fundo"])
-        filtros.pack(fill="x", pady=(esp(3), esp(2)))
-        self.botoes_filtro = {}
-        for chave, titulo, _ in FILTROS:
-            rotulo = tk.Label(filtros, text=titulo, bg=COR["fundo"], fg=COR["suave"], font=fonte("pequeno"), cursor="hand2",
-                              padx=esp(3), pady=esp(1))
-            rotulo.pack(side="left", padx=(0, esp(1)))
-            rotulo.configure(takefocus=1)
-            for tecla in ("<Button-1>", "<Return>", "<space>"):
-                rotulo.bind(tecla, lambda _e, c=chave: self.filtrar(c))
-            for evento, sim in (("<Enter>", True), ("<FocusIn>", True), ("<Leave>", False), ("<FocusOut>", False)):
-                rotulo.bind(evento, lambda _e, r=rotulo, c=chave, s=sim: r.configure(
-                    font=fonte("pequeno", forte=c == self.filtro) + (("underline",) if s else ())))
-            self.botoes_filtro[chave] = (rotulo, titulo)
-        self.filtros_visiveis = None
+        self._montar_filtros(corpo).pack(fill="x", pady=(esp(3), esp(2)))
 
         rodape = tk.Frame(corpo, bg=COR["fundo"])
         rodape.pack(side="bottom", fill="x", pady=(esp(2), 0))
@@ -708,8 +692,7 @@ class App(RaizTk, Pagina):
         self.tabela.tag_configure("executando", background=COR["azul_fundo"], foreground=COR["texto"])
         self.tabela.tag_configure("pausado", background=COR["aviso_fundo"], foreground=COR["aviso"])
         self.tabela.tag_configure("pendente", foreground=COR["texto"])
-        self.tabela.bind("<Motion>", self._dica_conta)
-        self.tabela.bind("<Leave>", lambda _e: self._esconder_dica())
+        self._ligar_dicas()
 
     def _montar_snac0236(self):
         """Aba da SNAC0236 (Digitacao Documento Recebimento): pagina propria (gui_snac0236), estado em self.p0236."""
@@ -787,15 +770,12 @@ class App(RaizTk, Pagina):
                 parte.drop_target_register(DND_FILES)
                 parte.dnd_bind("<<Drop>>", self._soltou)
 
+    def _planilha_aberta(self):
+        return self.caminho_atual
+
     def _arrumar_andamento(self):
-        """Barra so durante a execucao ou a atualizacao (parada so ocupava lugar). O status aparece sempre que tiver
-        texto (erros, download)."""
+        super()._arrumar_andamento()
         com_planilha = bool(self.caminho_atual or self.baixando)
-        self.barra.grid() if self.execucao or self.baixando else self.barra.grid_remove()
-        com_texto = com_planilha or self.status_atual[0]
-        self.status.grid() if com_texto else self.status.grid_remove()
-        # sem nada a mostrar, sem as margens dos blocos vazios: a zona desce ate o rodape
-        self.progresso.pack_configure(pady=(esp(3), 0) if com_texto else 0)
         self.botoes.pack_configure(pady=(esp(3), esp(3)) if com_planilha else (0, esp(3)))
 
     def _arrumar_vazia(self):
@@ -889,54 +869,17 @@ class App(RaizTk, Pagina):
         else:
             self.chip_citrix.configure(text="● Citrix não encontrado, procurando…", fg=COR["erro"] if self.pulso else COR["suave"])
 
-    # ---------- tabela: filtro e dica da conta trocada ----------
-    def filtrar(self, chave):
-        self.filtro = chave
-        alvo = {c: estados for c, _, estados in FILTROS}[chave]
-        posicao = 0
-        for r in self.registros:
-            iid = self.iids.get(r["linha"])
-            if not iid:
-                continue
-            if alvo is None or self.estados.get(r["linha"], "pendente") in alvo:
-                self.tabela.move(iid, "", posicao)
-                posicao += 1
-            else:
-                self.tabela.detach(iid)
-        self._contar_filtros()
-
-    def _contar_filtros(self):
-        visiveis = []
-        for chave, estados in ((c, e) for c, _, e in FILTROS):
-            rotulo, titulo = self.botoes_filtro[chave]
-            total = len(self.registros) if estados is None else sum(
-                1 for r in self.registros if self.estados.get(r["linha"], "pendente") in estados)
-            ativo = chave == self.filtro
-            rotulo.configure(text=f"{titulo}  {total}", bg=COR["azul_fundo"] if ativo else COR["fundo"],
-                             fg=COR["destaque"] if ativo else (COR["erro"] if chave == "erros" and total else COR["suave"]),
-                             font=fonte("pequeno", forte=ativo))
-            if estados is None or total or ativo:
-                visiveis.append(rotulo)
-        if visiveis != self.filtros_visiveis:  # filtro zerado some
-            self.filtros_visiveis = visiveis
-            for rotulo, _ in self.botoes_filtro.values():
-                rotulo.pack_forget()
-            for rotulo in visiveis:
-                rotulo.pack(side="left", padx=(0, esp(1)))
-
-    def _dica_conta(self, evento):
-        """Ao passar o mouse na Conta trocada, mostra a conta que estava na planilha."""
-        linha = self._linha_sob_o_mouse(evento)
-        if not linha or linha not in self.trocas or self.tabela.identify_column(evento.x) != "#4":
-            self._esconder_dica()
-            return
-        texto = f"Na planilha: {self.trocas[linha]}. Trocada pela conta que o SRP informou como correta."
-        self._mostrar_dica(evento, texto)
+    # ---------- dica da conta trocada ----------
+    def _texto_dica(self, linha, coluna=None):
+        """Na Conta trocada (mouse na coluna dela ou a linha em foco), a conta que estava na planilha."""
+        if linha not in self.trocas or coluna not in (None, "#4"):
+            return None
+        return f"Na planilha: {self.trocas[linha]}. Trocada pela conta que o SRP informou como correta."
 
     # ---------- opcoes ----------
     def abrir_opcoes(self):
-        """Opcoes (v1.14.0): Tema (geral), SNAC0234 (conferir, limite, pausa) e SNAC0236 (Passo a passo; o NFs a
-        lancar fica na aba, vale por execucao). Pausa e conferir ficam no config.json; o limite vale ate fechar o app.
+        """Opcoes (v1.14.0): Tema (geral) e SNAC0234 (conferir, limite, pausa); as da SNAC0236 (Passo a passo, NFs a
+        lancar) ficam na aba. Pausa e conferir ficam no config.json; o limite vale ate fechar o app.
         Os campos so aceitam numeros (validatecommand) e a pausa fora de 0,05-5 s volta ao padrao ao fechar.
         Trocar o tema refaz a janela principal e reabre as Opcoes."""
         janela = tk.Toplevel(self)
@@ -1000,11 +943,6 @@ class App(RaizTk, Pagina):
             tk.Label(grade, text=ajuda, bg=COR["fundo"], fg=COR["suave"], font=fonte("legenda"), anchor="w").grid(
                 row=indice, column=2, sticky="w", pady=(esp(2), 0))
 
-        titulo("Documento Recebimento (SNAC0236)")
-        ttk.Checkbutton(corpo, text="Passo a passo (0,5 s entre ações)", variable=self.p0236.passo_a_passo).pack(
-            anchor="w", pady=(esp(2), 0))
-        nota("A quantidade de NFs a lançar fica na própria aba (vale para cada execução).")
-
         def fechar():
             self._gravar_opcoes()
             janela.destroy()
@@ -1029,7 +967,7 @@ class App(RaizTk, Pagina):
             pausa = PAUSA_PADRAO
         if not 0.05 <= pausa <= 5:
             pausa = PAUSA_PADRAO
-        self.pausa.set(f"{pausa:g}")
+        self.pausa.set(com_virgula(pausa))
         self.config_usuario.update(pausa_0234=pausa, conferir_0234=bool(self.conferir.get()))
         self.salvar_config()
         self._atualizar_previsao()
@@ -1048,15 +986,10 @@ class App(RaizTk, Pagina):
         if pausa:
             linha = self.execucao.get("linha")
             r = next((r for r in self.registros if r["linha"] == linha), None)
-            self.pausa_titulo.configure(text=f"Pausado na linha {linha}" + (f", item {r['item']}" if r else ""))
             srp = self.srp_por_linha.get(linha)
-            if srp:
-                self.pausa_srp.configure(text=f"SRP: “{srp}”")
-                self.pausa_srp.pack(fill="x", pady=(esp(1), 0), before=self.pausa_instrucao)
-            else:
-                self.pausa_srp.pack_forget()
-            instrucao = re.sub(r"^Linha \d+: ", "", self.execucao.get("instrucao", ""))
-            self.pausa_instrucao.configure(text=instrucao[:1].upper() + instrucao[1:])
+            self._preencher_faixa(f"Pausado na linha {linha}" + (f", item {r['item']}" if r else ""),
+                                  f"SRP: “{srp}”" if srp else "",
+                                  re.sub(r"^Linha \d+: ", "", self.execucao.get("instrucao", "")))
         self._atualizar_painel()
 
     def _atualizar_painel(self):
@@ -1234,19 +1167,11 @@ class App(RaizTk, Pagina):
             self.fechou.wait(3)
 
     # ---------- eventos da fila (Pagina._tratar) ----------
-    def _ao_fim(self):
-        if self.soltar_atalhos:
-            self.soltar_atalhos()
-            self.soltar_atalhos = None
-        self.ocupado = False
-        self.pausado = False
-        self.pausar.clear()
+    def _fechar_execucao(self):
         self._atualizar_botoes()
-        self._fim_da_execucao()
-        piscar_barra(self)
+        if self.registros and self.concluidas == len(self.registros):
+            self._status("Tudo concluído", "ok")
         self._resumo_final()
-        if self.atualizacao_pendente:
-            self.after(1500, lambda: self._oferecer_atualizacao(self.atualizacao_pendente))
 
     def _ao_citrix(self, aberto):
         if aberto != self.citrix:
@@ -1280,10 +1205,7 @@ class App(RaizTk, Pagina):
             return
         self.tabela.set(iid, "status", ESTADOS[nome])
         self.tabela.item(iid, tags=self._tags(linha, nome))
-        if self.filtro == "todas":
-            self._contar_filtros()
-        else:
-            self.filtrar(self.filtro)
+        self._refiltrar()
         if nome in ("executando", "pausado"):
             self.pausado = nome == "pausado"
             self._atualizar_botoes()
@@ -1296,10 +1218,7 @@ class App(RaizTk, Pagina):
             self._status(f"Preenchendo linha {linha}…", "destaque")
         elif nome == "pausado":
             self._status(f"Pausado na linha {linha}: corrija no SRP e clique em Continuar", "aviso")
-            self.bell()
-            self.deiconify()
-            self.lift()
-            piscar_barra(self)
+            self._chamar_atencao()
         elif nome == "ok":
             self.concluidas += 1
             self.barra["value"] = self.concluidas
@@ -1370,10 +1289,6 @@ class App(RaizTk, Pagina):
             pagina._status(marca[0], "destaque")
             self.after(1000, passo, n - 1)
         self.after_idle(passo, segundos)
-
-    def _fim_da_execucao(self):
-        if self.registros and self.concluidas == len(self.registros):
-            self._status("Tudo concluído", "ok")
 
     def _soltou(self, evento):
         # O Explorer fica preso (e o arquivo travado) ate o app devolver o drop: ler a planilha e abrir dialogos aqui dentro
@@ -1499,7 +1414,7 @@ class App(RaizTk, Pagina):
         cartao = self._cartao(janela)
         cartao.pack(fill="both", expand=True, padx=margem)
         colunas = ("usar", "linha", "item", "conta", "sugerida")
-        tabela = ttk.Treeview(cartao, columns=colunas, show="headings", height=min(len(suspeitas), 10), selectmode="none")
+        tabela = ttk.Treeview(cartao, columns=colunas, show="headings", height=min(len(suspeitas), 10), selectmode="browse")
         for coluna, titulo, largura in zip(colunas, ("Usar", "Linha", "Item", "Conta na planilha", "Conta sugerida"),
                                            (50, 60, 120, 130, 130), strict=True):
             tabela.heading(coluna, text=titulo, anchor="center")
@@ -1522,6 +1437,7 @@ class App(RaizTk, Pagina):
             janela.destroy()
         tabela.bind("<Button-1>", lambda e: alternar(tabela.identify_row(e.y)))
         tabela.bind("<space>", lambda _e: alternar(tabela.focus()))
+        visual.marcar_foco(tabela, cartao)
         botoes = tk.Frame(janela, bg=COR["fundo"])
         botoes.pack(fill="x", padx=margem, pady=margem)
         Botao(botoes, text="Usar as marcadas", style="Primario.TButton", command=usar).pack(side="right")
@@ -1533,6 +1449,7 @@ class App(RaizTk, Pagina):
         janela.focus_force()
         tabela.focus_set()
         tabela.focus(str(suspeitas[0][0]))
+        tabela.selection_set(str(suspeitas[0][0]))  # a linha do cursor do teclado aparece
         janela.geometry(f"+{self.winfo_rootx() + max((self.winfo_width() - janela.winfo_width()) // 2, 0)}"
                         f"+{self.winfo_rooty() + px(80)}")
         janela.grab_set()
@@ -1591,7 +1508,6 @@ class App(RaizTk, Pagina):
                            "itens iguais, a conferência vai interromper nesses itens.")
         if not self.perguntar(titulo, texto, sim="Iniciar", lista=atencao or None, tipo="aviso" if atencao else "pergunta"):
             return
-        self.parar.clear()
         self.execucao = {"inicio": time.time(), "total": len(registros), "feitas": 0, "erros": 0, "pausas": 0,
                          "tempo_pausado": 0.0, "pausado_desde": None, "linha": None, "instrucao": ""}
         self.srp_por_linha, self.ultimo_erro = {}, ""
@@ -1608,19 +1524,10 @@ class App(RaizTk, Pagina):
                 self._estado_linha(r["linha"], "pendente")
         self.barra.configure(value=self.concluidas, maximum=len(self.registros))
         self._status("Iniciando…", "destaque")
-        self.contagem(self, "Clique no campo Item no SRP")
         self.ocupado = True
-        self.pausar.clear()
         self._atualizar_botoes()
         self._mostrar_avisos()
-        self.soltar_atalhos, falhas = atalhos_globais({VK_F9: lambda: self.fila.put(("pausa",)),
-                                                       VK_F8: lambda: self.fila.put(("parar",))})
-        if falhas:
-            self.escrever("Aviso: F8/F9 já estão em uso por outro programa; use os botoes ou o mouse no canto.")
-        else:
-            self.escrever("Atalhos: F9 pausa ao fim da linha (e continua), F8 para.")
-        self.thread = threading.Thread(target=self._rodar, args=(registros, pausa, self.conferir.get()), daemon=True)
-        self.thread.start()
+        self._iniciar_robo(self._rodar, (registros, pausa, self.conferir.get()), "Clique no campo Item no SRP")
 
     def _rodar(self, registros, pausa, conferir):
         try:

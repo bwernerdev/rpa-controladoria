@@ -73,6 +73,7 @@ def ambiente(srp, com_cabecalho=True, extras=None):
         "send_keys": srp.teclas, "caixa_foco": srp.caixa, "estado_tela": srp.tela, "capturar": lambda janela: None,
         "localizar_colunas": (lambda imagem, t: dict(CENTROS)) if com_cabecalho else (lambda imagem, t: None),
         "caminho_tesseract": lambda: pathlib.Path("tesseract-falso"), "titulo_janela_ativa": lambda: "Corporativo - Desktop Viewer",
+        "handle_ativo": lambda: 1,
         "mouse_no_canto": lambda: False, "janela_citrix": lambda trecho: Janela(), "ler_aviso": lambda imagem, t, fixos=(): None,
         "problema_tela": lambda retangulo, imagem: None, "pasta_logs": lambda: pasta, "arquivo_aprendizado": lambda: pasta / "aprendizado.json",
     }

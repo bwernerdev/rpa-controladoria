@@ -108,6 +108,12 @@ def dpi_da_janela(janela):
         return 96
 
 
+def marcar_foco(widget, cartao):
+    """Borda do cartao em destaque enquanto a tabela tem o foco do teclado (foco visivel)."""
+    for evento, cor in (("<FocusIn>", "destaque"), ("<FocusOut>", "borda")):
+        widget.bind(evento, lambda _e, c=cor: cartao.configure(highlightbackground=COR[c]), add="+")
+
+
 def area_util():
     """(esq, topo, dir, base) da area de trabalho do monitor principal, sem a barra de tarefas."""
     try:

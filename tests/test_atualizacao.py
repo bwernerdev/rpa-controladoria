@@ -110,19 +110,33 @@ class Baixar(unittest.TestCase):
         self.assertTrue((destino / "RPA-SRP.exe").exists())
 
     def test_download_direto_barrado_tenta_o_proxy(self):
-        origem, _ = self.pacote()
+        origem, soma = self.pacote()
         with (
             mock.patch.object(core, "_baixar_powershell",
                               side_effect=lambda url, arquivo, *_: arquivo.write_bytes(origem.read_bytes())) as ps,
             mock.patch("urllib.request.urlopen", side_effect=OSError("barrado")),
         ):
-            core.baixar_atualizacao({"url": "https://exemplo/x.zip", "sha256": None, "tamanho": None})
+            core.baixar_atualizacao({"url": "https://exemplo/x.zip", "sha256": soma, "tamanho": None})
         ps.assert_called_once()
 
     def test_sha256_diferente_cancela(self):
         arquivo, _ = self.pacote()
         with self.assertRaises(ValueError):
             core.baixar_atualizacao({"url": arquivo.as_uri(), "sha256": "0" * 64, "tamanho": None})
+
+    def test_sem_sha256_publicado_nao_baixa(self):
+        with mock.patch("urllib.request.urlopen", side_effect=AssertionError("nao devia baixar")), \
+                self.assertRaisesRegex(ValueError, "SHA-256"):
+            core.baixar_atualizacao({"url": "https://exemplo/x.zip", "sha256": None, "tamanho": None})
+
+    def test_falha_apaga_a_pasta_temporaria(self):
+        arquivo, _ = self.pacote()
+        with tempfile.TemporaryDirectory() as base:
+            pasta = pathlib.Path(base) / "rpa-srp-teste"
+            pasta.mkdir()
+            with mock.patch.object(core.tempfile, "mkdtemp", return_value=str(pasta)), self.assertRaises(ValueError):
+                core.baixar_atualizacao({"url": arquivo.as_uri(), "sha256": "0" * 64, "tamanho": None})
+            self.assertFalse(pasta.exists())
 
 
 if __name__ == "__main__":

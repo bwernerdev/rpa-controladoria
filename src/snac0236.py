@@ -14,6 +14,7 @@ import re
 import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
@@ -92,7 +93,10 @@ def formatar_valor(valor):
         return "", None
     if isinstance(valor, bool):
         return "", "valor inválido"
+    if core.milhar_ambiguo(valor):
+        return "", f"{valor!r} {core.ERRO_MILHAR}"
     if isinstance(valor, (int, float)):
+        valor = core.arredondar(valor)
         if isinstance(valor, float) and valor.is_integer():
             valor = int(valor)
         texto = format(Decimal(repr(valor)), "f") if isinstance(valor, float) else str(valor)
@@ -1014,6 +1018,24 @@ def tela_mudou(antes, agora, minimo=1):
     return diferenca.histogram()[255] >= minimo
 
 
+def leitura_diferente(leituras, esperada, em_foco=False):
+    """Valor que esta na tela, se as leituras do OCR garantem que ele nao e o `esperada`; None = confere ou ha duvida (o
+    robo segue: aqui falso alarme e pior que nao ler). So vale com as 3 ampliacoes iguais. Fica em duvida: ponto decimal
+    perdido (mesmos digitos), borda ou cursor lido como um "1" a mais, numero de um digito so e, `em_foco` (o SRP ainda pode
+    estar escrevendo), um valor que e o comeco do outro."""
+    lida = leituras[0] if leituras else None
+    if lida is None or lida < 0 or len(leituras) < 3 or any(v != lida for v in leituras) or abs(lida - esperada) < 0.01:
+        return None
+    if max(lida, esperada) < 10 and lida.is_integer() and float(esperada).is_integer():
+        return None
+    tela, planilha = (format(Decimal(repr(float(v))).normalize(), "f").replace(".", "") for v in (lida, esperada))
+    if tela.strip("0") == planilha.strip("0") or tela in ("1" + planilha, planilha + "1"):
+        return None
+    if em_foco and (tela.startswith(planilha) or planilha.startswith(tela)):
+        return None
+    return lida
+
+
 def clicar(x, y):
     """Clique na tela (coordenadas fisicas)."""
     from pywinauto import mouse
@@ -1021,9 +1043,9 @@ def clicar(x, y):
 
 
 class Travou(Exception):
-    def __init__(self, campo, motivo):
+    def __init__(self, campo, motivo, instrucao="Termine esta nota a mão no SRP (inclusive Integrar)"):
         super().__init__(motivo)
-        self.campo, self.motivo = campo, motivo
+        self.campo, self.motivo, self.instrucao = campo, motivo, instrucao
 
 
 class DocumentoExiste(Travou):
@@ -1063,17 +1085,24 @@ def registrar_no_log(texto):
 
 
 _OK_NOTA = re.compile(r"OK Nota \.\.\.(\d{6}) \(linhas? [\d-]+\): (.*)")
+_CLIQUE_INTEGRAR = re.compile(r"nota \.\.\.(\d{6}): clique \d+ em Integrar")
+_NEGOCIO = re.compile(r"Nota \.\.\.(\d{6}) .*o SRP mostrou 'NEGOCIO INVALIDO")  # o SRP respondeu: nao e interrompida
 _JA_EXISTE = re.compile(r"Nota \.\.\.(\d{6}): o SRP disse que o Documento Recebimento ja existe")
 
 
 def notas_nos_logs(pasta):
     """O que os logs da SNAC0236 em `pasta` dizem de cada nota, pelos 6 ultimos digitos da chave (os logs so guardam
-    esses): {sufixo: {"sucesso", "a_mao", "sem_confirmacao", "serie_ponto": bool, "quando": 'dd/mm hh:mm', "em": datetime
-    do log (vai para a coluna LANCADO EM da aba Lançados)}}.
+    esses): {sufixo: {"sucesso", "a_mao", "sem_confirmacao", "serie_ponto", "interrompida": bool, "quando": 'dd/mm hh:mm',
+    "em": datetime do log (vai para a coluna LANCADO EM da aba Lançados)}}.
+    interrompida = o robo clicou em Integrar e nao ha "OK Nota" depois disso (Parar, queda, erro): pode estar integrada.
     sucesso = o robo viu "Integrado com Sucesso"; a_mao = o usuario terminou a nota numa pausa; sem_confirmacao = o
     robo integrou mas nao viu a mensagem de sucesso (pausou para conferir). Serve para conferir a planilha (usuario,
     09/11/2026). Os logs ficam 30 dias."""
     notas = {}
+
+    def da_nota(sufixo):
+        return notas.setdefault(sufixo, {"sucesso": False, "a_mao": False, "sem_confirmacao": False, "serie_ponto": False,
+                                         "interrompida": False, "quando": quando, "em": em})
     # os logs com mais de 2 dias ficam em logs/arquivo-AAAAMM.zip (core.compactar_logs): le soltos e zipados
     for nome, texto in core.ler_logs("*-snac0236.log", pasta):
         quando = f"{nome[6:8]}/{nome[4:6]} {nome[9:11]}:{nome[11:13]}"
@@ -1084,17 +1113,24 @@ def notas_nos_logs(pasta):
         for linha in core.sem_acentos(texto).splitlines():  # logs antigos (sem acento) e novos (com)
             achado = _OK_NOTA.search(linha)
             if achado:
-                nota = notas.setdefault(achado.group(1), {"sucesso": False, "a_mao": False, "sem_confirmacao": False,
-                                                          "serie_ponto": False, "quando": quando, "em": em})
+                nota = da_nota(achado.group(1))
                 resto = achado.group(2)
                 chave = ("sucesso" if "integrada com sucesso" in resto else "a_mao" if "terminada a mao" in resto
                          else "sem_confirmacao")
-                nota[chave], nota["quando"], nota["em"] = True, quando, em
+                nota[chave], nota["interrompida"], nota["quando"], nota["em"] = True, False, quando, em
+                continue
+            achado = _NEGOCIO.search(linha)
+            if achado:
+                da_nota(achado.group(1))["interrompida"] = False
+                continue
+            achado = _CLIQUE_INTEGRAR.search(linha)
+            if achado:
+                nota = da_nota(achado.group(1))
+                nota["interrompida"], nota["quando"], nota["em"] = True, quando, em
                 continue
             achado = _JA_EXISTE.search(linha)
             if achado:
-                notas.setdefault(achado.group(1), {"sucesso": False, "a_mao": False, "sem_confirmacao": False,
-                                                   "serie_ponto": False, "quando": quando, "em": em})["serie_ponto"] = True
+                da_nota(achado.group(1))["serie_ponto"] = True
     return notas
 
 
@@ -1118,7 +1154,7 @@ def conferir_com_logs(notas, logs):
     return saida
 
 
-class Execucao0236:
+class Execucao0236(core.GuardaJanela):
     """Uma execucao do `executar` (v1.14.0: antes uma funcao de 881 linhas com 33 funcoes internas).
     Os parametros e o estado que as etapas dividem ficam em self; cada etapa e um metodo; `rodar` e o laco."""
 
@@ -1156,6 +1192,58 @@ class Execucao0236:
         if self.parar.is_set() or core.mouse_no_canto():
             raise KeyboardInterrupt
 
+    def conferir_janela(self):
+        """Antes de cada tecla e clique: outra janela na frente = Travou, sem digitar."""
+        self.checar_parada()
+        if not self.na_janela():
+            raise Travou("chave", "o foco saiu do SRP (outra janela ficou na frente) e parei de digitar")
+
+    def teclar(self, teclas, pause):
+        self.conferir_janela()
+        core.send_keys(teclas, pause=pause)
+
+    def clicar(self, x, y):
+        self.conferir_janela()
+        clicar(x, y)
+
+    def ler_digitado(self, campo, valor, caixa, linha, em_foco=False):
+        """Recorta o campo ja digitado e manda ler em segundo plano; `revisar_digitado` ve o resultado antes do Integrar."""
+        if not (self.tesseract and caixa and valor):
+            return
+        try:
+            recorte = core.recortar_celula(self.janela, caixa)
+            if em_foco:  # fundo ciano: no canal verde ele fica branco e o texto preto
+                recorte = recorte.convert("RGB").getchannel("G").convert("RGB")
+            self.conferencias.append((campo, valor, linha, em_foco,
+                                      self.pool.submit(core.conferir_recorte, recorte, self.tesseract, float(valor))))
+        except Exception as erro:
+            self.registrar(f"  linha {linha}: não recortei o {NOME[campo]} para conferir: {erro}", mostrar=False)
+
+    def ler_icms(self, valor, antes, caixa, linha):
+        """O Valor do ICMS so e lido em foco (depois do Enter a grade rola): espera o campo mudar em relacao a captura `antes`
+        de digitar. Se nao mudar, nao confere (o que esta na tela ainda e o valor antigo)."""
+        area = (max(caixa[0], 0), max(caixa[1], 0), caixa[2], caixa[3])
+        for _ in range(6):
+            time.sleep(0.1)
+            if tela_mudou(antes.crop(area), core.capturar(self.janela).crop(area)):
+                return self.ler_digitado("icms", valor, caixa, linha, em_foco=True)
+        self.registrar(f"  linha {linha}: o {NOME['icms']} não mudou na tela depois de digitar; não confiro", mostrar=False)
+
+    def revisar_digitado(self):
+        """Antes do Integrar: um valor lido com certeza diferente da planilha = Travou. Sem leitura confiavel, so o log."""
+        for campo, valor, linha, em_foco, futuro in self.conferencias:
+            try:
+                confere, leituras = futuro.result(timeout=60)
+            except Exception as erro:
+                self.registrar(f"  linha {linha}: não consegui ler o {NOME[campo]} na tela: {erro}", mostrar=False)
+                continue
+            lida = None if confere else leitura_diferente(leituras, float(valor), em_foco)
+            self.registrar(f"  linha {linha}: {NOME[campo]} lido={leituras} planilha={valor}: "
+                           + ("confere" if confere else "leitura duvidosa, sigo" if lida is None else "DIFERENTE"), mostrar=False)
+            if lida is not None:
+                raise Travou(campo, f"linha {linha}: li {formatar_valor(lida)[0]} na tela em {NOME[campo]} e a planilha tem {valor}; não "
+                             "cliquei em Integrar", "Confira esse valor, corrija-o e termine a nota a mão no SRP (inclusive Integrar)")
+
     def devagar(self, texto):
         """Modo passo a passo: anuncia a proxima acao e espera `intervalo` segundos (F8/Parar/mouse no canto valem)."""
         if self.intervalo <= 0:
@@ -1171,14 +1259,14 @@ class Execucao0236:
         self.checar_parada()
         self.devagar(f"digitar '{texto}' em {NOME[campo]}" if texto else f"{NOME[campo]} fica em branco")
         if texto:
-            core.send_keys(texto.replace(",", "{,}"), pause=0.03)
+            self.teclar(texto.replace(",", "{,}"), pause=0.03)
             time.sleep(min(self.pausa, 0.05))
 
     def limpar_campo(self, campo, quantos=10):
         """Apaga o conteudo do campo em foco: End + Backspace (serve com o texto selecionado ou com o cursor no meio)."""
         self.checar_parada()
         self.devagar(f"apagar o que houver em {NOME[campo]}")
-        core.send_keys(f"{{END}}{{BACKSPACE {quantos}}}", pause=0.03)
+        self.teclar(f"{{END}}{{BACKSPACE {quantos}}}", pause=0.03)
 
     def enters(self, campo, quantos, foco):
         """Enter `quantos` vezes; cada um precisa mover o foco ou, na grade rolada, rolar a grade (senao: aviso do SRP
@@ -1187,7 +1275,7 @@ class Execucao0236:
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} de {quantos} depois do {NOME[campo]}")
             antes = core.capturar(self.janela) if campo in GRADE_ROLADA and foco is not None else None
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             foco = self.depois_do_enter(campo, vez, foco, antes)
         return foco
 
@@ -1249,7 +1337,7 @@ class Execucao0236:
         for vez in range(2):
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} de 2 na Nota Fiscal de Referência (OK)")
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             prazo = time.time() + (1.0 if vez == 0 else self.render)
             while barras_dialogo(core.capturar(self.janela)) and time.time() < prazo:
                 self.checar_parada()
@@ -1272,7 +1360,7 @@ class Execucao0236:
         digitado encurta o ciano pela esquerda e passava por "cursor andou" (log de 14/12/2026, Serie)."""
         self.checar_parada()
         self.devagar(f"Enter depois do {NOME[campo]}")
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         prazo = time.time() + self.render
         while time.time() < prazo:
             self.checar_parada()
@@ -1326,7 +1414,7 @@ class Execucao0236:
         for vez in range(limite):
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} depois do {NOME[campo]} (procurando {NOME[alvo]}; previstos {quantos})")
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             foco = self.depois_do_enter(campo, vez, foco)
             if posicao_ok(alvo, foco, self.rotulos, anterior, self.lidas):
                 if vez + 1 != quantos:
@@ -1341,7 +1429,7 @@ class Execucao0236:
         ficou no Nat Oper, Enter ate o Qtd.Fiscal (`ir_ate`); se andou, o laco dos itens confere a coluna."""
         self.checar_parada()
         self.devagar(f"Enter depois do {NOME['nat_oper']} (pode abrir a janela 'Natureza de Operação')")
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         prazo = time.time() + self.render
         while True:
             self.checar_parada()
@@ -1386,7 +1474,7 @@ class Execucao0236:
             raise Travou("nat_oper", f"apareceu uma janela do SRP depois do Nat Oper ('{texto[:80]}')"
                          + self.diagnostico("nat_oper"))
         self.devagar("Enter na 'Natureza de Operação' (OK)")
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         self.registrar(f"  Natureza de Operação: dei Enter ({texto[:60]!r})", mostrar=False)
         prazo = time.time() + self.render
         while barras_dialogo(core.capturar(self.janela)):
@@ -1404,7 +1492,7 @@ class Execucao0236:
         salvo = self.ok_referencia.get(tuple(area))
         if salvo:
             self.devagar("clicar em OK na 'Nota Fiscal de Referência'")
-            clicar(ret.left + area[0] + (salvo[0] + salvo[2]) / 2, ret.top + area[1] + (salvo[1] + salvo[3]) / 2)
+            self.clicar(ret.left + area[0] + (salvo[0] + salvo[2]) / 2, ret.top + area[1] + (salvo[1] + salvo[3]) / 2)
             prazo = time.time() + self.render
             while time.time() < prazo:
                 self.checar_parada()
@@ -1418,7 +1506,7 @@ class Execucao0236:
         botao = botao_referencia(imagem, area, self.tesseract)
         if botao:
             self.devagar("clicar em OK na 'Nota Fiscal de Referência'")
-            clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
+            self.clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
             self.registrar("  NF de referência: cliquei em OK", mostrar=False)
             self.ok_referencia[tuple(area)] = tuple(botao)
             gravar_ok_referencia(self.tamanho, self.ok_referencia)
@@ -1428,7 +1516,7 @@ class Execucao0236:
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} na 'Nota Fiscal de Referência' (até o OK)")
             antes = core.capturar(self.janela)
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             self.esperar_tela(antes, 1.0)
             if not barras_dialogo(core.capturar(self.janela)):
                 self.registrar(f"  NF de referência: fechou com {vez + 1} Enter", mostrar=False)
@@ -1454,10 +1542,16 @@ class Execucao0236:
         09/11/2026): Enter (OK), apaga a Chave, Enter ate a Serie e poe "." no fim dela ("1" -> "1."); depois segue
         com Enter ate a Filial Fisica, como sempre. Devolve o foco na Filial Fisica."""
         self.registrar(f"  janela 'já existe': {texto[:120]!r}", mostrar=False)
+        antes = self.interrompidas.get(nota["chave"][-6:])
+        if antes:  # pode ser a propria nota, integrada na execucao que parou: o "." criaria um documento duplicado
+            raise Travou("chave", f"o SRP diz que o documento já existe e, em {antes['quando']}, o robô clicou em Integrar nesta nota "
+                         "e parou antes de confirmar; não pus '.' na Série",
+                         "Dê OK no aviso e confira no SRP: se a nota já está integrada, só limpe a tela; se é outro "
+                         "documento, lance-a a mão com '.' na Série")
         self.checar_parada()
         self.devagar("Enter no aviso 'Documento Recebimento já existe' (OK)")
         antes = core.capturar(self.janela)
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         self.esperar_tela(antes, self.render)
         if self.janela_ja_existe():
             raise Travou("chave", "a janela 'Documento Recebimento já existe' não fechou com Enter")
@@ -1473,7 +1567,7 @@ class Execucao0236:
         for vez in range(limite):
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} depois de apagar a Chave (procurando a Série)")
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             foco = self.depois_do_enter("chave", vez, foco)
             if foco and ao_lado(foco, rotulo, self.lidas):
                 break
@@ -1481,7 +1575,7 @@ class Execucao0236:
             raise Travou("serie", f"não cheguei na Série com {limite} Enter depois de apagar a Chave{self.local(foco)}")
         self.checar_parada()
         self.devagar("ir para o fim da Série e digitar '.'")
-        core.send_keys("{END}.", pause=0.03)
+        self.teclar("{END}.", pause=0.03)
         time.sleep(min(self.pausa, 0.05))
         self.registrar(f"Nota ...{nota['chave'][-6:]}: o SRP disse que o Documento Recebimento já existe; apaguei a Chave e "
                   "pus '.' no fim da Série.")
@@ -1519,7 +1613,7 @@ class Execucao0236:
         for vez in range(limite):
             self.checar_parada()
             self.devagar(f"Enter {vez + 1} depois do Frete (procurando o Item da grade)")
-            core.send_keys("{ENTER}", pause=0.03)
+            self.teclar("{ENTER}", pause=0.03)
             foco = self.janela_no_caminho(self.depois_do_enter("frete", vez, foco))
             if conferir and posicao_ok("item", foco, self.rotulos, None, self.lidas):
                 self.registrar(f"  Item: cheguei com {vez + 1} Enter depois do Frete", mostrar=False)
@@ -1544,7 +1638,7 @@ class Execucao0236:
         self.checar_parada()
         self.devagar("seta para baixo: Item da próxima linha da grade")
         antes = core.capturar(self.janela)
-        core.send_keys("{DOWN}", pause=0.03)
+        self.teclar("{DOWN}", pause=0.03)
         novo = aguardar(self.janela, foco, self.render, self.fixos, antes=antes)
         if novo == "aviso":
             raise Travou("item", "apareceu um aviso do SRP depois da seta para baixo na grade")
@@ -1566,7 +1660,7 @@ class Execucao0236:
         self.checar_parada()
         self.devagar("Enter 2 de 2 depois do Qtd Fiscal (entra no Valor Unit, que fica amarelo)")
         antes = core.capturar(self.janela)
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         prazo, sumiu = time.time() + self.render, None
         while time.time() < prazo:
             atual, tem_aviso = ler_estado(self.janela, self.fixos)
@@ -1588,7 +1682,7 @@ class Execucao0236:
     def enter_rateio(self, campo, vez, foco):
         self.checar_parada()
         antes = core.capturar(self.janela) if foco is not None else None
-        core.send_keys("{ENTER}", pause=0.03)
+        self.teclar("{ENTER}", pause=0.03)
         try:
             novo = self.depois_do_enter(campo, vez, foco, antes)
         except Travou:
@@ -1619,10 +1713,10 @@ class Execucao0236:
             if tentativa == "clique":
                 self.devagar("clicar em OK na janela FRM-40815")
                 ret = self.janela.rectangle()
-                clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
+                self.clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
             else:
                 self.devagar("Enter na janela FRM-40815 (OK)")
-                core.send_keys("{ENTER}", pause=0.03)
+                self.teclar("{ENTER}", pause=0.03)
             prazo = time.time() + self.render
             while time.time() < prazo:
                 if not ler_estado(self.janela, self.fixos)[1]:
@@ -1663,7 +1757,7 @@ class Execucao0236:
         ret = self.janela.rectangle()
         self.checar_parada()
         self.devagar("clicar no Ident Tributo da linha ICMS TERCEIROS")
-        clicar(ret.left + x, ret.top + y)
+        self.clicar(ret.left + x, ret.top + y)
         novo = aguardar(self.janela, foco, self.render, self.fixos)
         if novo == "aviso":
             raise Travou("rateio", "apareceu um aviso do SRP depois do clique no Ident Tributo do ICMS TERCEIROS")
@@ -1707,9 +1801,10 @@ class Execucao0236:
                        mostrar=False)
         return self.preencher_linha(foco, pos, foco, valores_rateio(r), "DIF. ALIQUOTAS", coluna)
 
-    def preencher_linha(self, foco, rateio, rotulo, valores, nome_linha, primeira="ident"):
+    def preencher_linha(self, foco, rateio, rotulo, valores, nome_linha, primeira="ident", caixas=None):
         """Digita `valores` na linha do Rateio na altura de `rotulo`, do campo em foco (`primeira`) em diante, com Enter
-        entre os campos. Devolve o foco no ultimo campo digitado."""
+        entre os campos. Devolve o foco no ultimo campo digitado. `caixas` (dict) recebe a caixa de cada coluna digitada."""
+        caixas = {} if caixas is None else caixas
         pendentes = [c for c in COLUNAS_RATEIO if c in valores]
         pendentes = pendentes[pendentes.index(primeira):]
         # O Ident do ICMS TERCEIROS ja vem com 1 no SRP (05/11/2026; o do ICMS S/ TRANSFERENCIA com 2, 24/11/2026).
@@ -1740,6 +1835,7 @@ class Execucao0236:
                     raise Travou("rateio", f"o cursor pulou o campo {NOME_RATEIO[pendentes[0]]} da linha {nome_linha}")
                 self.limpar_campo(coluna, 12)  # 20 Backspace a 0,03 s = 0,6 s por campo
                 self.digitar(valores[coluna], coluna)
+                caixas[coluna] = foco
                 pendentes.remove(coluna)
         if pendentes:
             raise Travou("rateio", f"não cheguei no campo {NOME_RATEIO[pendentes[0]]} da linha {nome_linha}")
@@ -1825,7 +1921,9 @@ class Execucao0236:
         valores = valores_rateio(r)
         self.registrar(f"  linha {r['linha']}: {'com' if tem_imposto(r) else 'sem'} imposto na {nome_linha}: {valores}",
                        mostrar=False)
-        self.preencher_linha(foco, rateio, rateio["terceiros"], valores, nome_linha)
+        caixas = {}
+        self.preencher_linha(foco, rateio, rateio["terceiros"], valores, nome_linha, caixas=caixas)
+        self.ler_digitado("base", valores["base"], caixas.get("base"), r["linha"])  # o foco ja esta na Aliquota
         botao = self.achar_botao("tributos_ok", rateio["tributos_ok"])
         if not botao:
             raise Travou("rateio", "não achei o botão Tributos OK na tela")
@@ -1835,7 +1933,7 @@ class Execucao0236:
         # com a barra azul da janela Rateios na tela, o fechamento e conferido por ela (~0,07 s por consulta) em vez de
         # procurar o botao pelo OCR a cada 0,3 s (24/11/2026: ~1,2 s depois do clique)
         com_barra = bool(barras_dialogo(core.capturar(self.janela)))
-        clicar(ret.left + (botao[0] + botao[2]) / 2, ret.top + (botao[1] + botao[3]) / 2)
+        self.clicar(ret.left + (botao[0] + botao[2]) / 2, ret.top + (botao[1] + botao[3]) / 2)
         self.registrar(f"  linha {r['linha']}: clique em Tributos OK", mostrar=False)
         prazo = time.time() + 2 * self.render
         while time.time() < prazo:
@@ -1865,6 +1963,9 @@ class Execucao0236:
         for _ in range(20):
             self.checar_parada()
             time.sleep(0.1)
+        if not self.travar_janela():
+            self.registrar("A janela em primeiro plano não é a do SRP: clique no SRP.")
+            return None
         return foco_tela(self.janela)
 
     def esperar_na_chave(self, texto, linhas):
@@ -1926,7 +2027,7 @@ class Execucao0236:
         self.checar_parada()
         self.devagar("clicar em Integrar" + (" de novo" if vez > 1 else ""))
         antes = core.capturar(self.janela)
-        clicar(x, y)
+        self.clicar(x, y)
         self.registrar(f"  nota ...{nota['chave'][-6:]}: clique {vez} em Integrar em ({x:.0f}, {y:.0f})", mostrar=False)
         prazo = time.time() + self.render  # espera a tela reagir ao clique antes do proximo passo
         while time.time() < prazo and not tela_mudou(antes, core.capturar(self.janela)):
@@ -2000,7 +2101,7 @@ class Execucao0236:
         self.devagar(f"clicar em Ajustar (despesa acessória de {acessoria:.2f})")
         ret = self.janela.rectangle()
         self.checar_parada()
-        clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
+        self.clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
         self.registrar(f"  despesa acessória de {acessoria:.2f} (até 0,05): cliquei em Ajustar", mostrar=False)
         return None
 
@@ -2074,13 +2175,13 @@ class Execucao0236:
                     return 2
                 self.devagar("clicar em Frete LTCC")
                 ret = self.janela.rectangle()
-                clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
+                self.clicar(ret.left + area[0] + (botao[0] + botao[2]) / 2, ret.top + area[1] + (botao[1] + botao[3]) / 2)
             elif nova:
                 self.devagar({"frete": "Enter no aviso 'frete alterado para CIF' (OK)",
                          "resumo": "Enter no 'Resumo dos Tributos do Documento' (Confirmar)",
                          "sucesso": "Enter em 'Documento Integrado com Sucesso' (OK)",
                          "negocio": "Enter no erro 'Negócio inválido p/ Filial/CCU' (OK)"}[nova])
-                core.send_keys("{ENTER}", pause=0.03)
+                self.teclar("{ENTER}", pause=0.03)
             if nova:
                 self.registrar(f"  {etiqueta}: {nova} tratado", mostrar=False)
                 feitos.append(nova)
@@ -2109,7 +2210,7 @@ class Execucao0236:
             if enters < ENTERS_DEPOIS_INTEGRAR:
                 enters += 1
                 self.devagar(f"Enter {enters} de {ENTERS_DEPOIS_INTEGRAR} depois do Integrar")
-                core.send_keys("{ENTER}", pause=0.03)
+                self.teclar("{ENTER}", pause=0.03)
                 self.esperar_tela(imagem, 1.0)
                 continue
             if not self.clicar_integrar(nota, 2):
@@ -2141,7 +2242,11 @@ class Execucao0236:
         x, y = rotulo[2] + max(40, 3 * altura), (rotulo[1] + rotulo[3]) / 2
         self.checar_parada()
         self.devagar("clicar no campo Chave Acesso NF-e (próxima nota)")
-        clicar(ret.left + x, ret.top + y)
+        try:
+            self.clicar(ret.left + x, ret.top + y)
+        except Travou as travou:
+            self.registrar(f"  não cliquei na Chave Acesso NF-e: {travou.motivo}", mostrar=False)
+            return None
         novo = aguardar(self.janela, foco, self.render, self.fixos)
         if isinstance(novo, tuple) and posicao_ok("chave", novo, self.rotulos, None, self.lidas):
             self.registrar(f"  cliquei na Chave Acesso NF-e em ({ret.left + x:.0f}, {ret.top + y:.0f}): foco={novo}", mostrar=False)
@@ -2149,8 +2254,69 @@ class Execucao0236:
         self.registrar(f"  cliquei na Chave Acesso NF-e, mas o foco não foi para lá (foco={novo})", mostrar=False)
         return None
 
+    def marcar_concluida(self, linhas):
+        if self.serie_com_ponto_feita and self.serie_ponto:  # antes do "ok": a pintura da planilha usa a outra cor
+            self.serie_ponto(linhas)
+        self.marcar(linhas, "ok")
+
+    def concluir_nota(self, nota, linhas, etiqueta, proxima, inicio):
+        """Integrar e o que vem depois. So fica "ok" com o "Integrado com Sucesso" ou depois do Continuar do usuario.
+        Devolve (codigo, foco): codigo diferente de None encerra a execucao; foco = na Chave da nota `proxima` (None = esta e
+        a ultima)."""
+        try:
+            resultado = self.integrar(nota)
+        except Travou as travou:
+            self.registrar(f"{etiqueta}: {travou.motivo}.")
+            resultado = 2
+        resumo = f"OK {etiqueta}: {len(linhas)} item(ns) em {time.time() - inicio:.1f}s"
+        if resultado in (3, 4):
+            if resultado == 3:
+                self.registrar(f"{resumo}; integrada com sucesso.")
+                self.marcar_concluida(linhas)
+                foco = self.ir_para_chave()  # tambem na ultima nota, para a proxima planilha
+            else:  # erro "Negocio invalido": segue, mas a nota fica Erro e pintada de outra cor (15/12/2026)
+                self.registrar(f"{etiqueta}: o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' (dei OK); nota marcada como Erro.")
+                if self.negocio:
+                    self.negocio(linhas)
+                self.marcar(linhas, "erro")
+                foco = self.ir_para_chave() if proxima else None
+            if not proxima:
+                return None, None
+            f9 = resultado == 3 and self.pausar is not None and self.pausar.is_set() and self.retomar is not None
+            if foco and not f9:
+                return None, foco
+            if self.retomar is None:
+                self.registrar("Não cheguei na Chave Acesso NF-e. Limpe a tela e inicie de novo pela próxima nota.")
+                return 1, None
+            if self.pausar is not None:
+                self.pausar.clear()  # esta pausa atende o F9
+            texto = ("F9: PAUSADO entre as notas. Para seguir, deixe o cursor na Chave Acesso NF-e e clique em Continuar." if foco else
+                     "PAUSADO: não cheguei na Chave Acesso NF-e. Limpe a tela, deixe o cursor nela e clique em Continuar.")
+            return None, self.esperar_na_chave(texto, [proxima["itens"][0]["linha"]])
+        if resultado == 0:
+            self.registrar(f"{etiqueta}: não achei o botão Integrar na tela. Clique em Integrar no SRP.")
+        if self.retomar is None:
+            self.marcar(linhas, "erro")
+            self.registrar("Sem o botão Continuar o robô para aqui: confira a integração e inicie de novo pela próxima nota.")
+            return 1, None
+        if self.pausar is not None:
+            self.pausar.clear()  # a pausa abaixo ja atende o F9
+        texto = f"{etiqueta}: não vi o 'Documento Integrado com Sucesso'. PAUSADO: confira a integração no SRP. Com a nota integrada, "
+        foco = None
+        if proxima:
+            foco = self.esperar_na_chave(texto + "deixe o cursor na Chave Acesso NF-e da próxima nota e clique em Continuar.", linhas)
+        else:
+            self.registrar(texto + "clique em Continuar para encerrar.")
+            self.marcar(linhas, "pausado")
+            self.esperar_continuar()
+        self.registrar(f"{resumo}; integração conferida pelo usuário.")
+        self.marcar_concluida(linhas)
+        return None, foco
+
     def rodar(self):
         core.limpar_logs()
+        # antes de abrir o log desta execucao: notas em que o robo clicou em Integrar e nao viu o fim
+        self.interrompidas = {s: n for s, n in notas_nos_logs(core.pasta_logs()).items() if n["interrompida"]}
         caminho_log = core.pasta_logs() / f"{datetime.now():%Y%m%d-%H%M%S}-snac0236.log"
         self.log = open(caminho_log, "w", encoding="utf-8")  # noqa: SIM115 (aberto a execucao inteira; fechado no fim)
         with _TRAVA_LOG:
@@ -2161,7 +2327,8 @@ class Execucao0236:
         self.serie_com_ponto_feita = False  # nesta nota o robo ja pos "." na Serie (janela "ja existe")
         self.sem_cor_visto = set()  # (campo, Enter) em que o foco ficou sem cor (tambem nas anteriores): espera curta
         self.ok_referencia = {}  # area da janela NF de referencia -> botao OK (lido uma vez)
-
+        self.conferencias = []  # (campo, valor, linha, em foco, futuro) desta nota: OCR do que foi digitado
+        self.pool = ThreadPoolExecutor(max_workers=1)
 
         try:
             self.tesseract = core.caminho_tesseract()
@@ -2183,7 +2350,11 @@ class Execucao0236:
                     self.registrar("Não iniciei: não achei a janela da SNAC0236 em primeiro plano. Clique no campo Chave Acesso "
                                    "NF-e e inicie de novo. Nada foi digitado.")
                     return 1
-                self.janela_trecho = self.janela.window_text()
+                self.janela_trecho = core.titulo_janela_ativa()
+                if not self.travar_janela():  # sem titulo nao da para saber que janela e
+                    self.registrar("Não iniciei: a janela em primeiro plano não tem título, não sei se é a SNAC0236. "
+                                   "Nada foi digitado.")
+                    return 1
                 self.espera = 0  # a contagem ja passou
                 self.registrar(f"  janela fora do Citrix: '{self.janela_trecho}'", mostrar=False)
             ret0 = self.janela.rectangle()
@@ -2225,6 +2396,10 @@ class Execucao0236:
                     self.registrar("Interrompido antes de iniciar.")
                     return 1
                 time.sleep(0.1)
+            if not self.travar_janela():
+                self.registrar("Não iniciei: o foco saiu do SRP (a janela em primeiro plano é outra). Clique no campo Chave Acesso "
+                               "NF-e e inicie de novo. Nada foi digitado.")
+                return 1
             foco = foco_tela(self.janela)
             if not foco:
                 self.registrar("Não iniciei: nenhum campo do SRP em foco (ciano). Clique no campo Chave Acesso NF-e e inicie de novo. "
@@ -2240,13 +2415,15 @@ class Execucao0236:
             for numero, nota in enumerate(self.notas, start=1):
                 linhas = [r["linha"] for r in nota["itens"]]
                 ultima = numero == len(self.notas)
-                if core.titulo_janela_ativa() and self.janela_trecho.lower() not in core.titulo_janela_ativa().lower():
+                if not self.na_janela():
                     self.registrar(f"Foco saiu do Citrix antes da nota da linha {linhas[0]}. Interrompido.")
                     return 1
                 t0 = time.time()
                 etiqueta = f"Nota ...{nota['chave'][-6:]} (linha{'s' if len(linhas) > 1 else ''} {linhas[0]}" + \
                            (f"-{linhas[-1]})" if len(linhas) > 1 else ")")
                 self.serie_com_ponto_feita = False
+                self.conferencias = []
+                caixa_total = None
                 try:
                     self.marcar([linhas[0]], "executando")
                     if posicao_ok("chave", foco, self.rotulos, None, self.lidas) is False:
@@ -2255,6 +2432,8 @@ class Execucao0236:
                         if foco is None:
                             raise Travou(campo, f"não sei em que campo o cursor está antes do {NOME[campo]}{self.local(foco)}")
                         self.digitar(nota[campo], campo)
+                        if campo == "valor_total":
+                            caixa_total = foco
                         if campo == "frete":  # ultimo do cabecalho: Enter ate o Item da grade (janela de NF de referencia no caminho)
                             foco = self.ir_para_item(foco)
                             continue
@@ -2262,6 +2441,7 @@ class Execucao0236:
                             foco = self.ir_ate(campo, SEQ_CABECALHO[indice + 1][0], quantos, foco, anterior=foco)
                         except DocumentoExiste as existe:  # so no Enter depois da Chave
                             foco = self.serie_com_ponto(nota, foco, existe.motivo)
+                    self.ler_digitado("valor_total", nota["valor_total"], caixa_total, linhas[0])
                     caixa_item = None  # Item da linha do item anterior
                     topos_linha1 = {}  # campo -> topo dele no 1o item (1a linha da grade): o titulo da coluna fica acima
                     for indice, r in enumerate(nota["itens"]):
@@ -2282,12 +2462,15 @@ class Execucao0236:
                             if campo in TITULO_COLUNA and self.tesseract:
                                 if indice == 0:
                                     topos_linha1[campo] = foco[1]
-                                titulo = titulo_acima(core.capturar(self.janela), foco, self.tesseract, topos_linha1.get(campo))
+                                tela = core.capturar(self.janela)
+                                titulo = titulo_acima(tela, foco, self.tesseract, topos_linha1.get(campo))
                                 self.registrar(f"  título acima do {NOME[campo]}: {titulo!r}", mostrar=False)
                                 if not any(t in titulo for t in TITULO_COLUNA[campo]):
                                     raise Travou(campo, f"o cursor não está na coluna {NOME[campo]} (título acima: '{titulo}')")
                             if campo != "nat_oper":
                                 self.digitar(r[campo], campo)
+                                if campo == "icms" and self.tesseract and r[campo]:
+                                    self.ler_icms(r[campo], tela, foco, r["linha"])
                             elif r[campo]:  # o SRP ja traz um Nat Oper; apagar e digitar o nosso
                                 self.limpar_campo(campo)
                                 self.digitar(r[campo], campo)
@@ -2301,12 +2484,16 @@ class Execucao0236:
                             elif alvo is None:  # Valor do ICMS: Enter ate a linha ICMS TERCEIROS do Rateio
                                 foco = self.preencher_rateio(r, foco)
                             elif alvo == "unit":  # Enter no Qtd.Fisica (ciano), Enter no Valor Unit (amarelo, grade rola)
-                                foco = self.entrar_no_valor_unit(self.enters(campo, quantos - 1, foco))
+                                caixa_qtd = foco
+                                foco = self.enters(campo, quantos - 1, foco)
+                                self.ler_digitado("qtd", r["qtd"], caixa_qtd, r["linha"])  # antes de a grade rolar
+                                foco = self.entrar_no_valor_unit(foco)
                             else:  # depois do Valor Unit a grade rola para a direita: so a contagem combinada
                                 foco = self.enters(campo, quantos, foco)
                         self.registrar(f"  linha {r['linha']}: item {r['item']} digitado", mostrar=False)
                         if indice < len(nota["itens"]) - 1:
                             self.marcar([r["linha"]], "ok")
+                    self.revisar_digitado()
                 except Travou as travou:
                     if self.retomar is None:
                         self.marcar(linhas, "erro")
@@ -2314,65 +2501,19 @@ class Execucao0236:
                                   "cancele a mão.")
                         return 1
                     if ultima:
-                        self.registrar(f"{etiqueta}: {travou.motivo}. PAUSADO. Termine esta nota a mão no SRP (inclusive Integrar) "
-                                  "e clique em Continuar.")
+                        self.registrar(f"{etiqueta}: {travou.motivo}. PAUSADO. {travou.instrucao} e clique em Continuar.")
                         self.marcar(linhas, "pausado")
                         self.esperar_continuar()
                     else:
                         foco = self.esperar_na_chave(
-                            f"{etiqueta}: {travou.motivo}. PAUSADO. Termine esta nota a mão no SRP (inclusive Integrar), "
+                            f"{etiqueta}: {travou.motivo}. PAUSADO. {travou.instrucao}, "
                             "deixe o cursor na Chave Acesso NF-e da próxima nota e clique em Continuar.", linhas)
                     self.registrar(f"OK {etiqueta}: terminada a mão.")
-                    if self.serie_com_ponto_feita and self.serie_ponto:
-                        self.serie_ponto(linhas)
-                    self.marcar(linhas, "ok")
+                    self.marcar_concluida(linhas)
                     continue
-                cliques = self.integrar(nota)
-                if cliques == 4:  # erro "Negocio invalido": segue, mas a nota fica Erro e pintada de outra cor (15/12/2026)
-                    self.registrar(f"{etiqueta}: o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' (dei OK); nota marcada como Erro.")
-                    if self.negocio:
-                        self.negocio(linhas)
-                    self.marcar(linhas, "erro")
-                    if ultima:
-                        break
-                    foco = self.ir_para_chave() or self.esperar_na_chave(
-                        "PAUSADO: não cheguei na Chave Acesso NF-e. Limpe a tela, deixe o cursor nela e clique em Continuar.",
-                        [self.notas[numero]["itens"][0]["linha"]])
-                    continue
-                clicou = cliques >= 2
-                self.registrar(f"OK {etiqueta}: {len(linhas)} item(ns) em {time.time() - t0:.1f}s" +
-                          ("; integrada com sucesso." if cliques == 3 else "."))
-                if cliques == 0:
-                    self.registrar(f"{etiqueta}: não achei o botão Integrar na tela. Clique em Integrar no SRP.")
-                if self.serie_com_ponto_feita and self.serie_ponto:  # antes do "ok": a pintura da planilha usa a outra cor
-                    self.serie_ponto(linhas)
-                self.marcar(linhas, "ok")
-                if cliques == 3:  # integrada com sucesso: clica na Chave (tambem na ultima nota, para a proxima planilha)
-                    foco_chave = self.ir_para_chave()
-                if ultima:
-                    if not clicou and self.retomar is not None:
-                        self.registrar("Depois de integrar, clique em Continuar para encerrar.")
-                        self.marcar(linhas, "pausado")
-                        self.esperar_continuar()
-                        self.marcar(linhas, "ok")
-                    break
-                if cliques == 3 and foco_chave:  # integrada com sucesso e cursor na Chave: proxima nota, sem pausa
-                    if self.pausar is not None and self.pausar.is_set() and self.retomar is not None:  # F9: pausa aqui, entre as notas
-                        self.pausar.clear()
-                        foco = self.esperar_na_chave(
-                            "F9: PAUSADO entre as notas. Para seguir, deixe o cursor na Chave Acesso NF-e e clique em "
-                            "Continuar.", [self.notas[numero]["itens"][0]["linha"]])
-                        continue
-                    foco = foco_chave
-                    continue
-                if self.pausar is not None:
-                    self.pausar.clear()  # a pausa abaixo ja atende o F9
-                if self.retomar is None:
-                    self.registrar("Sem o botão Continuar o robô para aqui: confira a integração e inicie de novo pela próxima nota.")
-                    return 1
-                foco = self.esperar_na_chave(
-                    "PAUSADO: confira a integração no SRP. Para a próxima nota, deixe o cursor na Chave Acesso NF-e e clique "
-                    "em Continuar.", [self.notas[numero]["itens"][0]["linha"]])
+                codigo, foco = self.concluir_nota(nota, linhas, etiqueta, None if ultima else self.notas[numero], t0)
+                if codigo is not None:
+                    return codigo
             self.registrar("Concluído. Confira a integração da última nota no SRP.")
             return 0
         except KeyboardInterrupt:
@@ -2382,6 +2523,7 @@ class Execucao0236:
             self.registrar(f"Erro: {erro}")
             return 1
         finally:
+            self.pool.shutdown(wait=False, cancel_futures=True)
             if self.atual and self.estado:
                 for linha in self.atual:
                     self.estado(linha, "erro")

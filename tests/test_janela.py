@@ -162,11 +162,11 @@ class Janela(unittest.TestCase):
         self.app.pausa.set("9")
         self.app.limite.set("")
         self.app._gravar_opcoes()
-        self.assertEqual(self.app.pausa.get(), "0.25")
+        self.assertEqual(self.app.pausa.get(), "0,25")
         self.assertEqual(self.app.limite.get(), "0")
         self.app.pausa.set("0,5")
         self.app._gravar_opcoes()
-        self.assertEqual(self.app.pausa.get(), "0.5")
+        self.assertEqual(self.app.pausa.get(), "0,5")
         self.assertEqual(self.gravados[-1]["pausa_0234"], 0.5)
 
     def test_opcoes_abrem_e_fecham_com_esc(self):
@@ -259,7 +259,7 @@ class Janela(unittest.TestCase):
             return 0
         self._trocar(gui, "executar", executar)
         self._trocar(gui, "citrix_aberto", lambda: True)
-        self._trocar(gui, "atalhos_globais", lambda _teclas: (lambda: None, []))
+        self._trocar(pagina, "atalhos_globais", lambda _teclas: (lambda: None, []))
         self.app.carregar(self.planilha())
         self.app.iniciar()
         self.assertTrue(self.app.ocupado)
@@ -313,6 +313,95 @@ class Janela(unittest.TestCase):
         self.assertEqual([linha[:3] for linha in copia], [["1" * 44, "900135", 2], [None, "900136", 3]])
         self.assertTrue(all(isinstance(linha[3], gui_snac0236.datetime) for linha in copia))
         self.assertTrue(all(gui_snac0236.snac0236.core.fundo_verde(livro["Notas"].cell(row=n, column=1).fill) for n in (2, 3)))
+
+    def test_sem_config_json_usa_o_padrao(self):
+        self._trocar(gui, "ARQUIVO_CONFIG", Path(tempfile.mkdtemp()) / "config.json")
+        self.assertEqual(self.originais[(gui, "ler_config")](), {})
+
+    def test_minimo_cabe_na_area_util(self):
+        self._trocar(gui, "area_util", lambda: (0, 0, 800, 500))
+        self.app._tamanho_minimo()
+        largura, altura = self.app.minsize()
+        self.assertLess(largura, 800)
+        self.assertLess(altura, 500)
+
+    def test_falha_ao_instalar_a_atualizacao_devolve_a_tela(self):
+        def aplicar(*_):
+            raise OSError("sem powershell")
+        self._trocar(gui, "aplicar_atualizacao", aplicar)
+        self._trocar(gui, "registrar_atualizacao", lambda _texto: None)
+        self.app.ocupado, self.app.baixando = True, "9.9.9"
+        self.app.fila.put(("baixado", "pacote"))
+        self.rodar()
+        self.assertFalse(self.app.ocupado)
+        self.assertIsNone(self.app.baixando)
+        self.assertEqual(self.dialogos[-1][1], "A atualização falhou")
+
+    def test_0236_nota_interrompida_pede_confirmacao_antes_de_iniciar(self):
+        p = self.app.p0236
+        nota = {"chave": "1" * 44, "itens": [{"linha": 2}]}
+        p._lote = lambda: [nota]
+        self._trocar(gui_snac0236.snac0236, "notas_nos_logs",
+                     lambda _p: {"111111": {"interrompida": True, "quando": "23/12 08:00"}})
+        for resposta in (False, True):
+            self._trocar(visual, "dialogo", lambda *a, resposta=resposta, **k: resposta)
+            self.assertEqual(p._pular_ja_integradas(), resposta)
+
+    def test_0236_esconde_colunas_vazias_e_filtra_pendentes(self):
+        p = self.app.p0236
+        self.app.trocar_aba("snac0236")
+        item = {"item": "900135", "oper": "100", "qtd": "1", "unit": "1", "nat_oper": "", "serie_ref": "", "nf_ref": ""}
+        notas = [{"chave": c * 44, "itens": [dict(item, linha=n)]} for n, c in ((2, "1"), (3, "2"))]
+        p.caminho, p.notas, p.registros = "X.xlsx", notas, [r for n in notas for r in n["itens"]]
+        p.tabela.delete(*p.tabela.get_children())
+        p._repovoar()
+        self.rodar()
+        visiveis = p.tabela["displaycolumns"]
+        self.assertFalse(set(gui_snac0236.OPCIONAIS) & set(visiveis))
+        self.assertLessEqual(sum(p.tabela.column(c, "width") for c in visiveis), p.tabela.winfo_width())
+        self.assertGreaterEqual(p.tabela.column("status", "width"), visual.px(170))
+        p._estado(2, "ok")
+        p.filtrar("pendentes")
+        self.assertEqual(p.tabela.get_children(), (p.iids[3],))
+        self.assertIn("1", p.botoes_filtro["pendentes"][0]["text"])
+
+    def test_dica_aparece_na_linha_em_foco_pelo_teclado(self):
+        self.app.carregar(self.planilha())
+        self.app.trocas = {2: "9999"}
+        self.rodar()
+        self.app.tabela.focus_force()
+        self.rodar()
+        self.app.tabela.event_generate("<KeyRelease>")
+        self.assertIn("9999", self.app.dica.texto)
+
+    def test_conferir_com_os_logs_fora_da_thread_da_tela(self):
+        p = self.app.p0236
+        self._trocar(gui_snac0236.snac0236, "carregar", lambda _c: ([], [], []))
+        self._trocar(gui_snac0236.snac0236, "notas_nos_logs", lambda _p: {})
+        p.caminho = "X.xlsx"
+        p.conferir()
+        self.assertTrue(p.conferindo)
+        self.rodar(0.6)
+        self.assertFalse(p.conferindo)
+        self.assertIn("bate com os logs", p.status_atual[0])
+
+    def test_pausa_mostra_a_faixa_e_o_fim_oferece_a_atualizacao(self):
+        """Comum as duas abas (Pagina): faixa com o motivo na pausa; no fim, a atualizacao pendente volta a ser oferecida."""
+        oferecidas = []
+        self.app._oferecer_atualizacao = oferecidas.append
+        p = self.app.p0236
+        p.ocupado = self.app.ocupado = True
+        p.escrever("Nota ...111111 (linha 2): o SRP travou. PAUSADO: corrija e continue.")
+        p._estado(2, "pausado")
+        self.assertEqual(p.faixa_pausa.winfo_manager(), "pack")
+        self.assertEqual(p.pausa_titulo["text"], "Pausado: Nota …111111 (linha 2)")
+        self.assertEqual((p.pausa_motivo["text"], p.pausa_instrucao["text"]), ("O SRP travou", "Corrija e continue."))
+        self.app.atualizacao_pendente = {"versao": "9.9.9"}
+        p.fila.put(("fim",))
+        self.rodar(2.0)
+        self.assertFalse(p.ocupado or p.pausado or self.app.ocupado)
+        self.assertEqual(p.faixa_pausa.winfo_manager(), "")
+        self.assertEqual(oferecidas, [{"versao": "9.9.9"}])
 
     def test_trocar_tema_refaz_a_janela(self):
         self.app.carregar(self.planilha())

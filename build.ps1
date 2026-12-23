@@ -3,8 +3,14 @@
 # Abertura medida (30/10/2026): ~4,6 s, quase tudo antes do Python comecar (verificacao do Windows/antivirus);
 # o formato de pasta (--onedir) deu o mesmo tempo, por isso ficou o arquivo unico.
 # Depois do exe, monta release\RPA-SRP-vX.Y.Z.zip (exe + tesseract\ + BASE PADRAO*.xlsx + instalar.cmd) para o GitHub Releases;
-# o exe e o zip nao vao ao git.
+# o exe e o zip nao vao ao git. Antes de tudo roda o ruff e os testes (inclusive sem os modulos fora do exe).
 $raiz = $PWD.Path
+# Sem zip antigo desta versao: se uma checagem falhar, o publicar.ps1 nao acha o que publicar.
+Remove-Item "$raiz\release\RPA-SRP-v*.zip" -Force -ErrorAction SilentlyContinue
+foreach ($checagem in @("-m ruff check .", "-m unittest discover -s tests", "tests\sem_modulos_do_exe.py")) {
+    & "$raiz\.venv\Scripts\python.exe" $checagem.Split(" ")
+    if ($LASTEXITCODE -ne 0) { throw "Falhou: python $checagem (nada foi gerado)" }
+}
 & "$raiz\.venv\Scripts\python.exe" src\icone.py
 & "$raiz\.venv\Scripts\python.exe" scripts\gerar_versao.py
 & "$raiz\.venv\Scripts\python.exe" scripts\gerar_splash.py  # a tela de abertura mostra a versao: refeita a cada build
@@ -31,8 +37,7 @@ Copy-Item "$raiz\vendor\tesseract" "$pacote\tesseract" -Recurse
 Copy-Item "$raiz\planilhas\BASE PADRAO*.xlsx" "$pacote\planilhas"  # SNAC0234 e SNAC0236
 Copy-Item "$raiz\scripts\instalar.cmd", "$raiz\scripts\instalar.ps1" $pacote
 $zip = "$raiz\release\RPA-SRP-v$versao"
-# so a versao atual fica na pasta: as anteriores estao no GitHub Releases
-Get-ChildItem "$raiz\release\RPA-SRP-v*.zip" | Where-Object { $_.Name -ne "RPA-SRP-v$versao.zip" } | Remove-Item -Force
+# so a versao atual fica na pasta (os zips anteriores saem no comeco): as antigas estao no GitHub Releases
 # shutil em vez de Compress-Archive: o do PowerShell 5.1 grava caminhos com "\" (outros descompactadores reclamam)
 & "$raiz\.venv\Scripts\python.exe" -c "import shutil, sys; shutil.make_archive(sys.argv[1], 'zip', sys.argv[2])" $zip $pacote
 Write-Host "Pacote: $zip.zip"

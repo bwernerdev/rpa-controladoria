@@ -424,7 +424,7 @@ def ambiente(srp, palavras=PALAVRAS):
                                             [("Tributos", 300, 80, 55, 12), ("OK", 360, 80, 20, 12)] if srp.rateio_aberto() else
                                             [("Integrar", 300, 80, 50, 12)]),
         "caminho_tesseract": lambda: pathlib.Path("tesseract-falso"),
-        "titulo_janela_ativa": lambda: "Corporativo - Desktop Viewer", "mouse_no_canto": lambda: False,
+        "titulo_janela_ativa": lambda: "Corporativo - Desktop Viewer", "mouse_no_canto": lambda: False, "handle_ativo": lambda: 1,
         "janela_citrix": lambda trecho: simulador.Janela(), "problema_tela": lambda retangulo, imagem: None,
         "pasta_logs": lambda: pasta, "caixas_cor": lambda imagem, cor: [],
     }
@@ -484,6 +484,13 @@ class Planilha(unittest.TestCase):
         caminho = pathlib.Path(tempfile.mkdtemp()) / "nota.xlsx"
         wb.save(caminho)
         return caminho
+
+    def test_formatar_valor(self):
+        for texto in ("1.500", "47.407", "1.234.567"):
+            self.assertIn("formate a célula como Número", snac0236.formatar_valor(texto)[1])
+        for valor, esperado in ((47.407, "47.407"), ("47407.28", "47407.28"), ("1,500", "1.500"), ("0.500", "0.500"),
+                                (33.333333333333336, "33.333333"), (100.00000000000001, "100"), (0.0000001, "0.0000001")):
+            self.assertEqual(snac0236.formatar_valor(valor), (esperado, None))
 
     def test_formatos_e_agrupamento(self):
         caminho = self.gravar([
@@ -682,13 +689,12 @@ class ReferenciaSnac(unittest.TestCase):
         robo.enter_na_referencia.side_effect = lambda campo, foco: (foco[0], foco[1] + 30, foco[2], foco[3] + 30)
         palavras = [(p, 0, 0, 1, 1) for p in texto.split()]
         with mock.patch.object(core, "capturar"), mock.patch.object(core, "palavras_tela", return_value=palavras), \
-             mock.patch.object(core, "send_keys") as teclas, \
              mock.patch.object(snac0236, "barras_dialogo", side_effect=[[(0, 0, 500, 20)], [], []]), \
              mock.patch.object(snac0236, "area_dialogo", return_value=(0, 0, 500, 400)), \
              mock.patch.object(snac0236, "posicao_ok", return_value=coluna), \
              mock.patch.object(snac0236, "aguardar", return_value=volta):
             foco = snac0236.Execucao0236.janela_snac(robo, (100, 100, 200, 115))
-        self.teclas = teclas.call_count
+        self.teclas = robo.teclar.call_count
         return robo, foco
 
     def test_preenche_cnpj_serie_documento(self):
@@ -703,7 +709,7 @@ class ReferenciaSnac(unittest.TestCase):
     def test_texto_digitado_nao_conta_como_cursor_andando(self):
         robo = mock.Mock(janela=None, render=1, fixos=())
         caixas = [((274, 422, 291, 436), False), ((397, 422, 553, 436), False)]  # Serie encurtada, depois Documento
-        with mock.patch.object(core, "capturar"), mock.patch.object(core, "send_keys"), \
+        with mock.patch.object(core, "capturar"), \
              mock.patch.object(snac0236, "ler_estado", side_effect=caixas):
             foco = snac0236.Execucao0236.enter_na_referencia(robo, "serie_ref", (251, 422, 291, 436))
         self.assertEqual(foco, (397, 422, 553, 436))
@@ -1070,6 +1076,26 @@ class Logs(unittest.TestCase):
             logs = snac0236.notas_nos_logs(pasta)
         self.assertEqual(set(logs), {"000001", "000002", "000003", "000004", "000007"})
         self.assertEqual((logs["000001"]["quando"], logs["000007"]["quando"]), ("01/11 10:00", "09/11 10:00"))
+
+    def test_negocio_invalido_nao_conta_como_interrompida(self):
+        log = ("10:00:00 +  0.1s   nota ...000001: clique 1 em Integrar em (500, 300)\n"
+               "10:00:05 +  0.1s Nota ...000001 (linha 2): o SRP mostrou 'NEGÓCIO INVÁLIDO P/FILIAL/CCU' (dei OK); nota marcada como Erro.\n")
+        with tempfile.TemporaryDirectory() as pasta:
+            (pathlib.Path(pasta) / "20261215-100000-snac0236.log").write_text(log, encoding="utf-8")
+            logs = snac0236.notas_nos_logs(pathlib.Path(pasta))
+        self.assertFalse(logs["000001"]["interrompida"])
+
+    def test_notas_nos_logs_interrompidas(self):
+        """Clique em Integrar sem "OK Nota" depois = pode estar integrada; um OK posterior (mesmo em outro log) resolve."""
+        clique = "10:00:00 +  0.1s   nota ...{}: clique 1 em Integrar em (500, 300)\n"
+        ok = "10:00:30 +  0.1s OK Nota ...{} (linha 2): 1 item(ns) em 40.0s; integrada com sucesso.\n"
+        with tempfile.TemporaryDirectory() as pasta:
+            pasta = pathlib.Path(pasta)
+            (pasta / "20261109-100000-snac0236.log").write_text(
+                clique.format("000001") + ok.format("000001") + clique.format("000002") + clique.format("000003"), encoding="utf-8")
+            (pasta / "20261110-100000-snac0236.log").write_text(ok.format("000003"), encoding="utf-8")
+            logs = snac0236.notas_nos_logs(pasta)
+        self.assertEqual({s: n["interrompida"] for s, n in logs.items()}, {"000001": False, "000002": True, "000003": False})
 
     def test_conferir_com_logs(self):
         def n(sufixo, verde):
@@ -1459,9 +1485,14 @@ class Fluxo(unittest.TestCase):
         with ambiente(srp) as pasta:
             avisos, estados = [], []
             retomar = threading.Event()
+
+            def estado(linha, nome):
+                estados.append((linha, nome))
+                if nome == "pausado":  # a 2a nota nao tem a janela de sucesso: o usuario confere e continua
+                    threading.Timer(0.05, retomar.set).start()
             with mock.patch.object(snac0236.time, "sleep", lambda s: None if s >= 0.1 else threading.Event().wait(s)):
                 snac0236.executar([nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])], "Desktop Viewer", 0, 0.3, 0,
-                                  threading.Event(), avisos.append, lambda linha, nome: estados.append((linha, nome)), retomar,
+                                  threading.Event(), avisos.append, estado, retomar,
                                   negocio=pintar.append)
             log = core.sem_acentos(next(pasta.glob("*snac0236.log")).read_text(encoding="utf-8"))
         self.assertEqual((srp.negocio_ok, pintar), (1, [[2]]), log)
@@ -1650,6 +1681,104 @@ class Fluxo(unittest.TestCase):
         self.assertEqual((a["chave"], a["serie"], a["item0"]), ("", "1.", "900135"))  # Chave apagada, Serie "1."
         self.assertEqual((b["chave"], "serie" in b), (CHAVE_B, False))  # so na nota da janela
         self.assertTrue(any("ja existe" in x and "'.' no fim da Serie" in x for x in avisos), avisos)
+
+    def test_ja_existe_em_nota_interrompida_pausa_sem_por_ponto(self):
+        """Parar depois do clique em Integrar: ao retomar, "ja existe" pode ser a propria nota (o '.' duplicaria)."""
+        srp = SRP0236()
+        srp.existe = {CHAVE_A}
+
+        def usuario(srp):  # ve que ja esta integrada e limpa a tela
+            srp.ja_existe, srp.atual, srp.indice = False, {}, 0
+        notas = [nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])]
+        notas[1]["itens"][0]["linha"] = 3
+        with ambiente(srp) as pasta:
+            (pasta / "20261109-100000-snac0236.log").write_text(
+                f"10:00:00 +  0.1s   nota ...{CHAVE_A[-6:]}: clique 1 em Integrar em (500, 300)\n", encoding="utf-8")
+            with mock.patch.object(core, "limpar_logs", lambda: None):
+                codigo, avisos, estados = rodar(srp, notas, ao_pausar=usuario)
+        self.assertEqual(codigo, 0, avisos)
+        self.assertEqual(srp.ok_existe, 0)  # nem Enter no aviso
+        self.assertIn((2, "pausado"), estados)
+        self.assertTrue(any("nao pus '.' na Serie" in a and "PAUSADO" in a for a in avisos), avisos)
+        self.assertEqual([n["chave"] for n in srp.integradas], [CHAVE_B])
+
+    def test_sem_sucesso_so_fica_ok_depois_do_continuar(self):
+        srp = SRP0236()  # nenhuma janela de sucesso
+        with ambiente(srp):
+            codigo, avisos, estados = rodar(srp, [nota(CHAVE_A, [item("900135")])])
+        self.assertEqual(codigo, 0, avisos)
+        self.assertEqual(estados, [(2, "executando"), (2, "executando"), (2, "pausado"), (2, "ok")])
+        srp = SRP0236()
+        with ambiente(srp):
+            codigo, avisos, estados = rodar(srp, [nota(CHAVE_A, [item("900135")])], com_continuar=False)
+        self.assertEqual((codigo, estados[-1]), (1, (2, "erro")), avisos)
+
+    def test_outra_janela_na_frente_pausa_sem_digitar(self):
+        srp, frente = SRP0236(), {"handle": 1}
+
+        def teclas(texto, pause=0):
+            self.assertEqual(frente["handle"], 1, "digitou fora do SRP")
+            srp.teclas(texto, pause)
+            if texto == "900135":
+                frente["handle"] = 2
+
+        def usuario(srp):
+            srp.atual, srp.indice, frente["handle"] = {}, 0, 1
+        notas = [nota(CHAVE_A, [item("900135")]), nota(CHAVE_B, [item("900266")])]
+        with ambiente(srp), mock.patch.object(core, "send_keys", teclas), \
+                mock.patch.object(core, "handle_ativo", lambda: frente["handle"]), \
+                mock.patch.object(core, "mesma_janela", lambda alvo, atual: alvo == atual):
+            codigo, avisos, _ = rodar(srp, notas, ao_pausar=usuario)
+        self.assertEqual(codigo, 0, avisos)
+        self.assertTrue(any("o foco saiu do SRP" in a and "PAUSADO" in a for a in avisos), avisos)
+        self.assertEqual([n["chave"] for n in srp.integradas], [CHAVE_B])
+
+    def test_janela_sem_titulo_nao_passa(self):
+        srp = SRP0236()
+        with ambiente(srp), mock.patch.object(core, "titulo_janela_ativa", lambda: ""):
+            codigo, avisos, _ = rodar(srp, [nota(CHAVE_A, [item("900135")])])
+        self.assertEqual((codigo, srp.atual), (1, {}), avisos)
+        self.assertIn("Nada foi digitado", avisos[-1])
+
+    def test_valor_lido_diferente_pausa_antes_do_integrar(self):
+        for lidas, integradas in (([20.0] * 3, 0), ([20.0, None, 20.0], 1), ([None] * 3, 1)):  # certeza; duvida; sem leitura
+            srp = SRP0236()
+
+            def ler(recorte, t, esperada, lidas=lidas):
+                return (False, lidas) if esperada == 12.0 else (True, [esperada])
+            with ambiente(srp) as pasta, mock.patch.object(core, "conferir_recorte", ler):
+                codigo, avisos, _ = rodar(srp, [nota(CHAVE_A, [item("900135", qtd="12", icms_t="1500.5", aliq="12")])])
+                log = core.sem_acentos(next(pasta.glob("*snac0236.log")).read_text(encoding="utf-8"))
+            self.assertEqual((codigo, len(srp.integradas)), (0, integradas), avisos)
+            self.assertEqual(any("li 20 na tela em Qtd Fiscal e a planilha tem 12" in a for a in avisos), not integradas, avisos)
+            self.assertIn("Valor Total Documento lido=[47407.28]", log)
+            if integradas:
+                self.assertIn("Base Calculo (ICMS TERCEIROS) lido=[1500.5]", log)
+
+    def test_leitura_diferente_so_com_certeza(self):
+        ler = snac0236.leitura_diferente
+        self.assertEqual(ler([250.0] * 3, 0.0), 250.0)  # o SRP ficou com o valor antigo
+        self.assertEqual(ler([47407.38] * 3, 47407.28), 47407.38)
+        for lidas, esperada, em_foco in (
+                ([None] * 3, 5.0, False), ([5.5, 5.0, 5.5], 7.0, False),  # nao leu; leituras diferentes
+                ([15005.0] * 3, 1500.5, False), ([1801.0] * 3, 180.0, False), ([1180.0] * 3, 180.0, False),  # ponto; borda
+                ([7.0] * 3, 2.0, False), ([-20.0] * 3, 12.0, False), ([18.0] * 3, 185.5, True)):  # 1 digito; sinal; pela metade
+            self.assertIsNone(ler(lidas, esperada, em_foco), (lidas, esperada))
+
+    def test_icms_e_lido_em_foco(self):
+        """O ICMS so e recortado depois que o campo muda na tela, com o fundo ciano virando branco."""
+        srp, recortes = SRP0236(), []
+
+        def captura(_janela=None):
+            digitou = "icms0" in srp.atual
+            return Image.new("RGB", (1600, 900), (0, 255, 255) if digitou else (srp.indice % 200,) * 3)
+
+        def ler(recorte, t, esperada):
+            recortes.append((esperada, recorte.getpixel((5, 5))))
+            return True, [esperada]
+        with ambiente(srp), mock.patch.object(core, "capturar", captura), mock.patch.object(core, "conferir_recorte", ler):
+            rodar(srp, [nota(CHAVE_A, [item("900135", icms="180.55")])])
+        self.assertIn((180.55, (255, 255, 255)), recortes)
 
     def test_documento_ja_existe_mesmo_com_ponto_pausa(self):
         srp = SRP0236()

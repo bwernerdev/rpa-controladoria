@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,21 @@ def texto(valor):
     if isinstance(valor, float) and valor.is_integer():
         valor = int(valor)
     return str(valor).strip()
+
+
+def arredondar(valor):
+    """Resultado de formula sem as sobras do ponto flutuante (33.333333333333336 -> 33.333333): 6 casas, mais do que o SRP
+    mostra. Outros tipos, e o numero que viraria 0, voltam como vieram."""
+    return round(valor, 6) or valor if isinstance(valor, float) else valor
+
+
+def milhar_ambiguo(valor):
+    """Celula de TEXTO como "1.500" ou "47.407": milhar no Excel em portugues, mas passaria como 1,5 e 47,407. So para os
+    campos numericos (item e conta podem ter ponto)."""
+    return isinstance(valor, str) and re.fullmatch(r"[1-9]\d{0,2}(?:\.\d{3})+", re.sub(r"\s", "", valor)) is not None
+
+
+ERRO_MILHAR = "está como texto e pode ser milhar ou decimal: formate a célula como Número no Excel e digite o valor de novo"
 
 
 def linhas_com_dados(linhas, vazia, tolerancia=500):
@@ -78,9 +94,12 @@ def ler_planilha(caminho):
         raise ValueError(f"Colunas ausentes no cabeçalho: {', '.join(faltando)}")
     registros = []
     for numero, linha in enumerate(linhas, start=2):
-        registro = {chave: texto(linha[pos]) if pos < len(linha) else "" for chave, pos in indices.items()}
+        bruto = {chave: linha[pos] if pos < len(linha) else None for chave, pos in indices.items()}
+        registro = {chave: texto(arredondar(valor) if chave == "quantidade" else valor) for chave, valor in bruto.items()}
         if any(registro.values()):
             registro["linha"] = numero
+            if milhar_ambiguo(bruto["quantidade"]):
+                registro["milhar_ambiguo"] = True  # `validar` recusa a planilha
             registros.append(registro)
     return registros
 
@@ -104,6 +123,8 @@ def validar(registros):
                 erros.append(f"linha {r['linha']}: {campo} com caracteres invalidos: {r[campo]!r}")
         if r["quantidade"] and not re.fullmatch(r"\d+(?:[.,]\d+)?", r["quantidade"]):
             erros.append(f"linha {r['linha']}: quantidade inválida: {r['quantidade']!r}")
+        elif r.get("milhar_ambiguo"):
+            erros.append(f"linha {r['linha']}: quantidade {r['quantidade']!r} {ERRO_MILHAR}")
     return erros
 
 
@@ -357,6 +378,54 @@ def titulo_janela_ativa():
     texto = ctypes.create_unicode_buffer(tamanho + 1)
     ctypes.windll.user32.GetWindowTextW(alvo, texto, tamanho + 1)
     return texto.value
+
+
+def handle_ativo():
+    """Handle da janela em primeiro plano (0 = nenhuma)."""
+    return ctypes.windll.user32.GetForegroundWindow()
+
+
+def mesma_janela(alvo, atual):
+    """`atual` e a janela `alvo` ou uma janela de dialogo dela (mesmo processo e com dona). No Citrix os avisos do SRP
+    ficam dentro da mesma janela; fora dele um aviso pode ser outra. Outra janela solta do mesmo programa nao conta."""
+    if not alvo or not atual:
+        return False
+    if alvo == atual:
+        return True
+    user32, pids = ctypes.windll.user32, []
+    for janela in (alvo, atual):
+        pid = ctypes.c_ulong()
+        user32.GetWindowThreadProcessId(janela, ctypes.byref(pid))
+        pids.append(pid.value)
+    return pids[0] == pids[1] != 0 and bool(user32.GetWindow(atual, 4))  # 4 = GW_OWNER
+
+
+class GuardaJanela:
+    """Janela do SRP guardada no inicio e conferida antes de cada tecla e clique (`janela_trecho` vem da execucao)."""
+    alvo = None
+
+    def travar_janela(self):
+        """Guarda a janela em primeiro plano, se for a do SRP. False = nao e (nada pode ser digitado)."""
+        atual = handle_ativo()
+        if mesma_janela(self.alvo, atual):
+            return True
+        trecho = (self.janela_trecho or "").strip().lower()
+        if not (atual and trecho and trecho in titulo_janela_ativa().lower()):
+            return False  # mantem a guardada: o proximo Continuar na janela certa passa
+        self.alvo = atual
+        return True
+
+    def na_janela(self):
+        """A janela do SRP continua em primeiro plano? Da 0,2 s para uma troca de janela que esteja no meio."""
+        for _ in range(5):
+            if mesma_janela(self.alvo, handle_ativo()):
+                return True
+            time.sleep(0.05)
+        return False
+
+
+class FocoPerdido(Exception):
+    """A janela em primeiro plano deixou de ser a do SRP: a tecla nao foi enviada."""
 
 
 def palavras_tela(imagem, tesseract, escala=2):
@@ -1235,10 +1304,22 @@ def _baixar_powershell(url, arquivo, total, progresso, tempo_limite=900):
 
 def baixar_atualizacao(info, progresso=None):
     """Baixa e extrai o zip do release numa pasta temporaria; confere o SHA-256 publicado pelo GitHub.
-    `progresso(baixados, total)` e opcional. Devolve a pasta com instalar.ps1 e RPA-SRP.exe."""
+    `progresso(baixados, total)` e opcional. Devolve a pasta com instalar.ps1 e RPA-SRP.exe. Sem o SHA-256 publicado
+    nao baixa; em qualquer falha apaga a pasta temporaria."""
+    if not info.get("sha256"):
+        raise ValueError("o GitHub não informou o SHA-256 desta versão, então não dá para conferir o arquivo; "
+                         "atualização cancelada")
+    pasta = Path(tempfile.mkdtemp(prefix="rpa-srp-"))
+    try:
+        return _baixar_na_pasta(info, pasta, progresso)
+    except BaseException:
+        shutil.rmtree(pasta, ignore_errors=True)
+        raise
+
+
+def _baixar_na_pasta(info, pasta, progresso):
     import urllib.request
     import zipfile
-    pasta = Path(tempfile.mkdtemp(prefix="rpa-srp-"))
     arquivo = pasta / "pacote.zip"
     soma = hashlib.sha256()
     pedido = urllib.request.Request(info["url"], headers={"User-Agent": "RPA-SRP"})
@@ -1260,7 +1341,7 @@ def baixar_atualizacao(info, progresso=None):
         arquivo.unlink(missing_ok=True)
         _baixar_powershell(info["url"], arquivo, info.get("tamanho") or 0, progresso)
         soma = hashlib.sha256(arquivo.read_bytes())
-    if info.get("sha256") and soma.hexdigest() != info["sha256"].lower():
+    if soma.hexdigest() != info["sha256"].lower():
         raise ValueError("o arquivo baixado não confere com o publicado (SHA-256 diferente); atualização cancelada")
     destino = pasta / "pacote"
     with zipfile.ZipFile(arquivo) as zip_:
@@ -1380,7 +1461,7 @@ def proximo_campo(atual, caixa_antes, caixa_depois, colunas):
     return "quantidade" if atual == "conta" else "fim"
 
 
-class Execucao0234:
+class Execucao0234(GuardaJanela):
     """Uma execucao do `executar` (v1.14.0: antes uma funcao de 307 linhas com 8 funcoes internas).
     Os parametros e o estado que as etapas dividem ficam em self; cada etapa e um metodo; `rodar` e o laco."""
 
@@ -1434,6 +1515,8 @@ class Execucao0234:
         """`esperar=False` em Tab seguido de aguardar_mudanca (a propria espera do foco sincroniza)."""
         if self.parar.is_set() or mouse_no_canto():
             raise KeyboardInterrupt
+        if not self.na_janela():
+            raise FocoPerdido
         # 0,03 s por tecla (era 0,05): o Citrix recebe as teclas em ordem; a sincronizacao real e o foco mudar apos o Tab
         send_keys("{TAB}" if acao == "tab" else valor.replace(",", "{,}"), pause=0.03)
         if acao == "digitar":
@@ -1447,9 +1530,36 @@ class Execucao0234:
             if self.parar.is_set():
                 raise KeyboardInterrupt
             time.sleep(0.2)
+        if self.pausar is not None:
+            self.pausar.clear()  # F9 durante a pausa (ou antes dela) ja foi atendido
+
+    def retomar_foco(self, linha, conferir):
+        """Laco comum das pausas: espera o Continuar, volta para o SRP e le onde o cursor esta. `conferir(caixa, coluna)`
+        devolve None se da para seguir ou o que falta ("Ainda pausado: ..."), e a pausa continua. Sem cabecalho lido, todo
+        campo em foco conta como Item. Devolve (caixa, coluna)."""
+        while True:
+            self.esperar_continuar()
+            self.janela.set_focus()
+            self.aviso("Continuando em 2 s...")
+            for _ in range(20):
+                if self.parar.is_set():
+                    raise KeyboardInterrupt
+                time.sleep(0.1)
+            if self.travar_janela():
+                caixa = caixa_foco(self.janela)
+                onde = (qual_coluna(caixa, self.colunas) if self.colunas else "item") if caixa else None
+                falta = conferir(caixa, onde)
+            else:
+                falta = "a janela em primeiro plano não é a do SRP. Clique no SRP, confira o cursor e clique em Continuar."
+            if falta is None:
+                return caixa, onde
+            self.registrar(f"Ainda pausado: {falta}")
+            if self.estado:
+                self.estado(linha, "pausado")
 
     def tratar_divergencia(self, falha, no_fim=False):
-        """Quantidade lida diferente da planilha: pausa (se houver Continuar) ou interrompe. True = seguir."""
+        """Quantidade lida diferente da planilha: pausa (se houver Continuar) ou interrompe. Devolve False = interromper;
+        senao a caixa do Item onde seguir (True no fim, quando nao ha mais nada a digitar)."""
         linha, lidas, esperada = falha
         if self.retomar is None:
             self.registrar(f"Linha {linha}: quantidade na tela {lidas} difere da planilha ({esperada}). Interrompido. "
@@ -1464,26 +1574,18 @@ class Execucao0234:
                   " e clique em Continuar.")
         if self.estado:
             self.estado(linha, "pausado")
-        while True:
+        self.atual = linha  # Parar nesta pausa: a linha nao conferida termina como "erro"
+        caixa = True
+        if no_fim:
             self.esperar_continuar()
-            if no_fim:
-                break
-            self.janela.set_focus()
-            self.aviso("Continuando em 2 s...")
-            for _ in range(20):
-                if self.parar.is_set():
-                    raise KeyboardInterrupt
-                time.sleep(0.1)
-            caixa = caixa_foco(self.janela)
-            if caixa and (not self.colunas or qual_coluna(caixa, self.colunas) == "item"):
-                break
-            self.registrar("Ainda pausado: deixe o cursor no Item da próxima linha livre e clique em Continuar.")
-            if self.estado:
-                self.estado(linha, "pausado")
+        else:
+            caixa, _ = self.retomar_foco(linha, lambda _, onde: None if onde == "item" else
+                                         "deixe o cursor no Item da próxima linha livre e clique em Continuar.")
+        self.atual = None
         self.registrar(f"  linha {linha}: quantidade conferida pelo usuário após a pausa", mostrar=False)
         if self.estado:
             self.estado(linha, "ok")
-        return True
+        return caixa
 
     def pausa_pedida(self, r):
         """F9: pausa antes de comecar a linha `r`; volta quando o cursor estiver no Item e o usuario continuar."""
@@ -1492,25 +1594,35 @@ class Execucao0234:
                   f"{r['linha']} no SRP e clique em Continuar (ou F9).")
         if self.estado:
             self.estado(r["linha"], "pausado")
-        while True:
-            self.esperar_continuar()
-            self.pausar.clear()
-            self.janela.set_focus()
-            self.aviso("Continuando em 2 s...")
-            for _ in range(20):
-                if self.parar.is_set():
-                    raise KeyboardInterrupt
-                time.sleep(0.1)
-            caixa = caixa_foco(self.janela)
-            if caixa and (not self.colunas or qual_coluna(caixa, self.colunas) == "item"):
-                return caixa
-            self.registrar(f"Ainda pausado: deixe o cursor no Item da linha {r['linha']} e clique em Continuar (ou F9).")
-            if self.estado:
-                self.estado(r["linha"], "pausado")
+        caixa, _ = self.retomar_foco(r["linha"], lambda _, onde: None if onde == "item" else
+                                     f"deixe o cursor no Item da linha {r['linha']} e clique em Continuar (ou F9).")
+        return caixa
 
-    def esperar_correcao(self, r, campo_erro):
+    def encerrar_conferencias(self):
+        """Fim da execucao (Parar, erro ou interrupcao): espera as conferencias de quantidade que faltam e marca como "erro" as
+        linhas que nao conferem ou que ficaram sem resposta (estavam "ok" desde que foram digitadas)."""
+        while self.pendentes:
+            try:
+                falha = self.revisar(aguardar=True)
+            except Exception as erro:
+                linhas = [p[0] for p in self.pendentes]
+                self.pendentes.clear()
+                self.registrar(f"Não consegui conferir a quantidade das linhas {', '.join(map(str, linhas))} ({erro}). Confira no SRP.")
+            else:
+                if falha is None:
+                    return
+                linhas = [falha[0]]
+                self.registrar(f"Linha {falha[0]}: quantidade na tela {falha[1]} difere da planilha ({falha[2]}). Confira no SRP "
+                               "(imagem lida em logs/ocr).")
+            for linha in linhas:
+                if self.estado:
+                    self.estado(linha, "erro")
+
+    def esperar_correcao(self, r, campo_erro, inicial, motivo=None, perdeu=False):
         """Pausa ate o usuario corrigir no SRP e clicar em Continuar. Devolve (caixa do foco, campo onde retomar);
-        'fim' quando o cursor ja esta no Item (linha completada a mao)."""
+        'fim' quando o cursor ja esta no Item (linha completada a mao). `inicial` = caixa do Item desta linha: cursor no Item
+        na mesma altura pode ser a linha pela metade, entao pede um segundo Continuar (nao bloqueia: com a grade rolada a
+        linha seguinte fica na mesma altura)."""
         if self.exe_tesseract:
             tela_do_aviso = capturar(self.janela)  # captura ja: o usuario pode fechar o aviso a qualquer momento
 
@@ -1528,35 +1640,39 @@ class Execucao0234:
                     self.registrar(f"Linha {r['linha']}: o SRP informou a Conta correta {info['conta_correta']} para o item "
                               f"{r['item']} (C/Custo {r['custo']}); guardada para avisar nas próximas planilhas.")
             threading.Thread(target=ler_em_segundo_plano, daemon=True).start()
-        self.registrar(f"Linha {r['linha']}: o SRP não avançou depois do {NOME_CAMPO[campo_erro]}. PAUSADO. "
-                  f"No SRP: feche o aviso, corrija o {NOME_CAMPO[campo_erro]}, aperte Tab para ir ao campo seguinte "
+        acao = (f"volte ao SRP, confira o {NOME_CAMPO[campo_erro]} (digite se faltar)" if perdeu else
+                f"feche o aviso, corrija o {NOME_CAMPO[campo_erro]}")
+        self.registrar(f"Linha {r['linha']}: {motivo or f'o SRP não avançou depois do {NOME_CAMPO[campo_erro]}'}. PAUSADO. "
+                  f"No SRP: {acao}, aperte Tab para ir ao campo seguinte "
                   "e clique em Continuar. Se completou a linha a mão, deixe o cursor no Item da linha seguinte.")
         if self.estado:
             self.estado(r["linha"], "pausado")
-        while True:
-            self.esperar_continuar()
-            self.janela.set_focus()
-            self.aviso("Continuando em 2 s...")
-            for _ in range(20):
-                if self.parar.is_set():
-                    raise KeyboardInterrupt
-                time.sleep(0.1)
-            caixa = caixa_foco(self.janela)
-            onde = qual_coluna(caixa, self.colunas) if caixa else None
+        perguntou = False
+
+        def conferir(caixa, onde):
+            nonlocal perguntou
             if onde == "item":
-                self.registrar(f"  linha {r['linha']}: retomada com o cursor no Item (linha completada a mão)", mostrar=False)
-                if self.estado:
-                    self.estado(r["linha"], "executando")
-                return caixa, "fim"
+                if perdeu and abs(caixa[1] - inicial[1]) <= 5:  # o robo nem terminou a linha: nunca vale como completa
+                    return (f"o cursor ainda está no Item da linha {r['linha']}, que ficou pela metade. Aperte Tab até o campo "
+                            "onde continuar e clique em Continuar.")
+                if perguntou or abs(caixa[1] - inicial[1]) > 5:
+                    return None
+                perguntou = True
+                return (f"o cursor está no Item na mesma altura em que a linha {r['linha']} começou. Se ela já está completa no SRP "
+                        "(a grade rolou), clique em Continuar de novo. Se não, complete-a, deixe o cursor no Item da linha "
+                        "seguinte e clique em Continuar.")
+            perguntou = False
             if onde in ORDEM and ORDEM.index(onde) > ORDEM.index(campo_erro):
-                self.registrar(f"  linha {r['linha']}: retomada no campo {NOME_CAMPO[onde]}", mostrar=False)
-                if self.estado:
-                    self.estado(r["linha"], "executando")
-                return caixa, onde
-            self.registrar(f"Ainda pausado: o cursor está em '{NOME_CAMPO.get(onde, 'campo não identificado')}'. "
-                      f"Deixe-o no campo depois do {NOME_CAMPO[campo_erro]} (ou no Item da linha seguinte) e clique em Continuar.")
-            if self.estado:
-                self.estado(r["linha"], "pausado")
+                return None
+            return (f"o cursor está em '{NOME_CAMPO.get(onde, 'campo não identificado')}'. "
+                    f"Deixe-o no campo depois do {NOME_CAMPO[campo_erro]} (ou no Item da linha seguinte) e clique em Continuar.")
+
+        caixa, onde = self.retomar_foco(r["linha"], conferir)
+        self.registrar(f"  linha {r['linha']}: retomada " + ("com o cursor no Item (linha completada a mão)" if onde == "item" else
+                                                            f"no campo {NOME_CAMPO[onde]}"), mostrar=False)
+        if self.estado:
+            self.estado(r["linha"], "executando")
+        return caixa, "fim" if onde == "item" else onde
 
     def rodar(self):
         tesseract = caminho_tesseract() if self.conferir else None
@@ -1605,13 +1721,17 @@ class Execucao0234:
                     self.registrar("Interrompido antes de iniciar.")
                     return 1
                 time.sleep(0.1)
+            if not self.travar_janela():
+                self.registrar("Não iniciei: o foco saiu do Citrix (a janela em primeiro plano não é a do SRP). Clique no campo Item "
+                          "da primeira linha livre e inicie de novo. Nada foi digitado.")
+                return 1
             # fim da contagem: o cursor tem que estar no Item, senao nada e digitado
             proximo = caixa_foco(self.janela)  # caixa do Item da proxima linha (ja conhecida ao fim da anterior)
             if not proximo:
                 self.registrar("Não iniciei: nenhum campo do SRP em foco (ciano). Clique no campo Item da primeira linha livre "
                           "e inicie de novo. Nada foi digitado.")
                 return 1
-            if self.colunas and "item" in self.colunas and qual_coluna(proximo, self.colunas) != "item":
+            if self.colunas and qual_coluna(proximo, self.colunas) != "item":  # sem o titulo Item lido, vale a posicao
                 onde = qual_coluna(proximo, self.colunas)
                 self.registrar(f"Não iniciei: o cursor está {f'na coluna {NOME_CAMPO[onde]}' if onde else 'fora da grade'}, "
                           "não no Item. Clique no campo Item da primeira linha livre e inicie de novo. Nada foi digitado.")
@@ -1619,12 +1739,13 @@ class Execucao0234:
             passo = 19  # distancia vertical entre linhas do formulario (px); recalculada quando observavel
             coluna_qtd = None  # (esq, dir, altura) da coluna Quantidade, aprendida uma vez
             for r in self.registros:
-                if self.janela_trecho.lower() not in titulo_janela_ativa().lower():
+                if not self.na_janela():
                     self.registrar(f"Foco saiu do Citrix antes da linha {r['linha']}. Interrompido.")
                     return 1
                 falha = self.revisar()
                 while falha:
-                    if not self.tratar_divergencia(falha):
+                    proximo = self.tratar_divergencia(falha)  # o usuario pode ter levado o cursor para outra linha
+                    if not proximo:
                         return 1
                     falha = self.revisar()
                 if self.pausar is not None and self.pausar.is_set() and self.retomar is not None:
@@ -1644,22 +1765,28 @@ class Execucao0234:
                     if campo == "quantidade" and coluna_qtd is None:
                         coluna_qtd = (foco[0], foco[2], foco[3] - foco[1])
                     valor = r["quantidade"].replace(".", ",") if campo == "quantidade" else r[campo]
-                    self.teclar("digitar", valor)
-                    self.teclar("tab", None, esperar=False)
-                    digitados.append(campo)
-                    novo = aguardar_mudanca(self.janela, foco, self.render, ver_aviso=bool(self.colunas), fixos=self.fixos)
+                    motivo = f"o SRP não avançou depois do {NOME_CAMPO[campo]}"
+                    try:
+                        self.teclar("digitar", valor)
+                        self.teclar("tab", None, esperar=False)
+                        digitados.append(campo)
+                        novo = aguardar_mudanca(self.janela, foco, self.render, ver_aviso=bool(self.colunas), fixos=self.fixos)
+                    except FocoPerdido:
+                        novo, perdeu = None, True
+                        motivo = f"o foco saiu do SRP no {NOME_CAMPO[campo]} e parei de digitar"
+                    else:
+                        perdeu = False
                     if novo == "aviso":
                         novo = None
                     seguinte = proximo_campo(campo, foco, novo, self.colunas) if novo else None
-                    if seguinte is None and campo == "quantidade" and not tesseract and not self.colunas:
+                    if seguinte is None and campo == "quantidade" and not tesseract and not self.colunas and not perdeu:
                         time.sleep(self.pausa)  # sem deteccao nem conferencia: sincroniza por tempo (modo antigo)
                         break
                     if seguinte is None:
                         if self.retomar is None or not self.colunas:
-                            self.registrar(f"Linha {r['linha']}: o SRP não avançou depois do {NOME_CAMPO[campo]} "
-                                      "(aviso na tela?). Interrompido.")
+                            self.registrar(f"Linha {r['linha']}: {motivo}" + ("" if perdeu else " (aviso na tela?)") + ". Interrompido.")
                             return 1
-                        novo, seguinte = self.esperar_correcao(r, campo)
+                        novo, seguinte = self.esperar_correcao(r, campo, inicial, motivo, perdeu)
                         manual = True
                     foco, campo = novo, seguinte
                     if campo == "fim":
@@ -1695,9 +1822,10 @@ class Execucao0234:
             self.registrar(f"Erro: {erro}")
             return 1
         finally:
-            pool.shutdown(wait=False, cancel_futures=True)
             if self.atual is not None and self.estado:
                 self.estado(self.atual, "erro")
+            self.encerrar_conferencias()
+            pool.shutdown(wait=False, cancel_futures=True)
             self.log.close()
 
 

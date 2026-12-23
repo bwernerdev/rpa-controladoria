@@ -22,6 +22,17 @@ class Planilha(unittest.TestCase):
         livro.save(caminho)
         return caminho
 
+    def test_quantidade_em_texto_com_cara_de_milhar(self):
+        """Texto "1.500" virava 1,5 no SRP; a celula numerica 1.234 e o codigo de item com ponto continuam valendo."""
+        regs = core.ler_planilha(self.criar([("9.001", "7300", "8712", "1.500"), (900135, 7300, 8712, 1.234),
+                                             (900135, 7300, 8712, "0.500"), (900135, 7300, 8712, 33.333333333333336),
+                                             (900135, 7300, 8712, 0.1 + 0.2)]))
+        self.assertEqual([r["quantidade"] for r in regs], ["1.500", "1.234", "0.500", "33.333333", "0.3"])
+        erros = core.validar(regs)
+        self.assertEqual(len(erros), 1, erros)
+        self.assertIn("linha 2: quantidade '1.500'", erros[0])
+        self.assertIn("Número", erros[0])
+
     def test_le_e_normaliza(self):
         regs = core.ler_planilha(self.criar([(1001, "20", 3101, 5), ("0023", 30, None, 2.5), (None, None, None, None)]))
         self.assertEqual(len(regs), 2)  # linha vazia ignorada

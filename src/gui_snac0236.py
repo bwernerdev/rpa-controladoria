@@ -16,9 +16,6 @@ from core import (
     COR_NEGOCIO,
     VERDE_CONCLUIDA,
     VERDE_SERIE_PONTO,
-    VK_F8,
-    VK_F9,
-    atalhos_globais,
     fechar_no_excel,
     pasta_logs,
     pintar_linhas,
@@ -29,6 +26,13 @@ from pagina import ESPERA, JANELA_SRP, RENDER, Pagina
 from visual import COR, esp, fonte, px
 
 PAUSA_TECLAS = 0.25  # s entre teclas na SNAC0236 (fixo; o passo a passo soma o `intervalo` antes de cada acao)
+# (chave, titulo, largura a 96 dpi, ancora); as OPCIONAIS somem quando nenhuma linha tem valor
+COLUNAS = (("linha", "Linha", 56, "center"), ("nota", "Nota (chave)", 120, "w"), ("item", "Item", 100, "w"),
+           ("oper", "Oper SPM", 80, "w"), ("nat_oper", "Nat Oper", 70, "w"), ("qtd", "Quantidade", 90, "e"),
+           ("unit", "Valor Unit", 100, "e"), ("serie_ref", "Série NF Ref", 90, "w"), ("nf_ref", "NF Ref", 80, "w"),
+           ("status", "Status", 170, "w"))
+OPCIONAIS = ("nat_oper", "serie_ref", "nf_ref")
+FILTROS = (("todas", "Todas", None), ("pendentes", "Pendentes", {"pendente", "executando", "pausado"}))
 
 
 def casas(valor):
@@ -41,11 +45,13 @@ class Pagina0236(Pagina):
     TELA = "SNAC0236"
     CHAVE_CONSOLE = "console_0236"
     UNIDADE = "nota"
+    FILTROS = FILTROS
 
     def __init__(self, app):
         self.app = self.raiz = app
         self.caminho, self.registros, self.notas, self.erros = None, [], [], []
         self.estados, self.historico = {}, []
+        self.filtro, self.conferindo = "todas", False
         self.status_atual = ("", "suave")  # sem planilha o status fica vazio (a zona ja diz o que fazer)
         self.ocupado = self.pausado = False
         self.msg_pausa = ""  # ultima mensagem com PAUSADO (texto da faixa de pausa)
@@ -87,22 +93,7 @@ class Pagina0236(Pagina):
 
         # faixa de pausa (usuario, 10/11/2026: igual a da SNAC0234; antes a pausa era so o texto amarelo do status,
         # facil de passar batido): nota, motivo, o que fazer e o Continuar. Aparece so na pausa (`_mostrar_pausa`)
-        self.faixa_pausa = visual.Cartao(pai, bg=COR["aviso_fundo"], borda=COR["aviso_borda"])
-        textos = tk.Frame(self.faixa_pausa, bg=COR["aviso_fundo"])
-        textos.pack(side="left", fill="both", expand=True, padx=esp(4), pady=esp(3))
-        self.pausa_titulo = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["aviso"],
-                                     font=fonte("subtitulo", forte=True), anchor="w")
-        self.pausa_titulo.pack(fill="x")
-        self.pausa_motivo = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["texto"], font=fonte("corpo"),
-                                     anchor="w", justify="left")
-        self.pausa_motivo.pack(fill="x", pady=(esp(1), 0))
-        self.pausa_instrucao = tk.Label(textos, text="", bg=COR["aviso_fundo"], fg=COR["suave"], font=fonte("pequeno"),
-                                        anchor="w", justify="left")
-        self.pausa_instrucao.pack(fill="x", pady=(esp(0.5), 0))
-        visual.Botao(self.faixa_pausa, text="Continuar", style="Primario.TButton", command=self.continuar).pack(
-            side="right", padx=esp(4))
-        textos.bind("<Configure>", lambda e: [r.configure(wraplength=max(e.width, px(200)))
-                                              for r in (self.pausa_motivo, self.pausa_instrucao)])
+        self._montar_faixa(pai)
 
         # console recolhivel ("Detalhes"; usuario, 09/11/2026: aberto, tirava espaco da tabela). Abre sozinho com erro
         # ou aviso (`escrever`)
@@ -192,15 +183,13 @@ class Pagina0236(Pagina):
         self.previsao.bind("<Configure>", quebrar)
         self._atualizar_previsao()
 
-        # tabela: so depois de carregar a planilha; sem planilha, a area de arrastar ocupa o lugar (`_arrumar_vazia`).
-        # Sem filtros (usuario, 09/11/2026): o robo para na 1a pausa ou erro, entao Pausadas/Erros nunca passam de 1;
-        # a contagem de concluidas/pendentes fica no cartao da planilha (`_resumo`)
+        # tabela: so depois de carregar a planilha; sem planilha, a area de arrastar ocupa o lugar (`_arrumar_vazia`)
+        self._montar_filtros(pai)
         self.cartao = self.app._cartao(pai)
-        self.tabela = self._montar_tabela(self.cartao, (
-            ("linha", "Linha", 56, "center"), ("nota", "Nota (chave)", 120, "w"), ("item", "Item", 100, "w"),
-            ("oper", "Oper SPM", 80, "w"), ("nat_oper", "Nat Oper", 70, "w"), ("qtd", "Quantidade", 90, "e"), ("unit", "Valor Unit", 100, "e"),
-            ("serie_ref", "Série NF Ref", 90, "w"), ("nf_ref", "NF Ref", 80, "w"),
-            ("status", "Status", 170, "w")), estica=None)
+        self.tabela = self._montar_tabela(self.cartao, COLUNAS, estica=None)
+        for chave, *_ in COLUNAS:
+            self.tabela.column(chave, minwidth=px(30))  # na janela estreita as colunas encolhem, o Status nao
+        self.tabela.bind("<Configure>", self._ajustar_colunas, add="+")
         self.tabela.tag_configure("nota_par", background=COR["zebra"])
         self.tabela.tag_configure("nota_impar", background=COR["cartao"])
         self.tabela.tag_configure("ok", background=COR["ok_fundo"], foreground=COR["ok"])
@@ -209,8 +198,7 @@ class Pagina0236(Pagina):
         self.tabela.tag_configure("executando", background=COR["azul_fundo"], foreground=COR["texto"])
         self.tabela.tag_configure("pausado", background=COR["aviso_fundo"], foreground=COR["aviso"])
         self.dica = None
-        self.tabela.bind("<Motion>", self._dica_serie)
-        self.tabela.bind("<Leave>", lambda _e: self._esconder_dica())
+        self._ligar_dicas()
         self._repovoar()
         self._mostrar_console()
 
@@ -223,6 +211,8 @@ class Pagina0236(Pagina):
                                                            tags=self._tags(r["linha"], zebra))
         self._pintar_zona()
         self._arrumar_vazia()
+        self._ajustar_colunas()
+        self.filtrar(self.filtro)
         self.barra.configure(maximum=max(len(self.registros), 1), value=self._feitas())
         self._status(*self.status_atual)
         self.saida.configure(state="normal")
@@ -265,12 +255,24 @@ class Pagina0236(Pagina):
             self.tabela.set(iid, "status", self._texto_estado(linha))
             self.tabela.item(iid, tags=self._tags(linha, self._zebra(linha)))
 
-    def _arrumar_andamento(self):
-        """Barra so durante a execucao ou a atualizacao (como na SNAC0234)."""
-        com_texto = bool(self.caminho or self.app.baixando or self.status_atual[0])
-        self.barra.grid() if self.ocupado or self.app.baixando else self.barra.grid_remove()
-        self.status.grid() if com_texto else self.status.grid_remove()
-        self.progresso.pack_configure(pady=(esp(3), 0) if com_texto else 0)
+    def _planilha_aberta(self):
+        return self.caminho
+
+    def _ajustar_colunas(self, _evento=None):
+        """Esconde as colunas opcionais vazias e divide a largura entre as outras: o Status sempre cabe inteiro."""
+        visiveis = [c for c in COLUNAS if c[0] not in OPCIONAIS or any(r.get(c[0]) for r in self.registros)]
+        chaves = tuple(c[0] for c in visiveis)
+        if tuple(self.tabela["displaycolumns"]) != chaves:
+            self.tabela.configure(displaycolumns=chaves)
+        livre = self.tabela.winfo_width() - 4  # borda do Treeview
+        if livre <= 0:
+            return  # ainda nao apareceu: o <Configure> chama de novo
+        ideal = {c[0]: px(c[2]) for c in visiveis}
+        total = sum(ideal.values())
+        status = max(ideal["status"], ideal["status"] * livre // total)
+        for chave in chaves[:-1]:
+            self.tabela.column(chave, width=ideal[chave] * (livre - status) // (total - ideal["status"]))
+        self.tabela.column("status", width=status)
 
     def _arrumar_vazia(self):
         """Sem planilha: so a area de arrastar (grande), sem a tabela vazia. Com planilha: cartao compacto e tabela."""
@@ -278,11 +280,13 @@ class Pagina0236(Pagina):
         # Passo a passo e NFs a lancar so servem com planilha
         self.opcoes_barra.grid() if self.caminho else self.opcoes_barra.grid_remove()
         if not self.caminho:
+            self.filtros.pack_forget()
             self.cartao.pack_forget()
             self.zona.pack_configure(fill="both", expand=True)
         else:
             self.zona.pack_configure(fill="x", expand=False)
-            self.cartao.pack(fill="both", expand=True, pady=(esp(3), 0))
+            self.cartao.pack(fill="both", expand=True)
+            self.filtros.pack(fill="x", pady=(esp(3), esp(2)), before=self.cartao)
 
     def _resumo(self):
         """Texto do cartao da planilha: notas, itens e, sem erros, concluidas e pendentes (contadas por nota)."""
@@ -303,14 +307,11 @@ class Pagina0236(Pagina):
             pass  # cartao sendo refeito
 
     # ---------- dica da nota com "." na Serie ----------
-    def _dica_serie(self, evento):
-        linha = self._linha_sob_o_mouse(evento)
-        if not linha or linha not in self.serie_ponto or self.estados.get(linha) != "ok":
-            self._esconder_dica()
-            return
-        texto = ("O SRP disse que o Documento Recebimento já existia: o robô apagou a Chave e pôs '.' no fim da Série.\n"
-                 "Na planilha: verde mais escuro e comentário na CHAVE NF.")
-        self._mostrar_dica(evento, texto)
+    def _texto_dica(self, linha, coluna=None):
+        if linha not in self.serie_ponto or self.estados.get(linha) != "ok":
+            return None
+        return ("O SRP disse que o Documento Recebimento já existia: o robô apagou a Chave e pôs '.' no fim da Série.\n"
+                "Na planilha: verde mais escuro e comentário na CHAVE NF.")
 
     def _dica_qtd(self):
         """'todas' em cinza dentro do campo NFs a lancar, enquanto ele estiver vazio e sem o cursor."""
@@ -374,6 +375,7 @@ class Pagina0236(Pagina):
             self.app.avisar("Não consegui ler a planilha", str(erro), tipo="erro")
             return
         self.caminho, self.registros, self.notas, self.erros, self.estados = caminho, registros, notas, erros, {}
+        self.filtro = "todas"
         self.app._lembrar_planilha("ultima_0236", caminho)  # atalho "Abrir a ultima" na tela sem planilha
         self.pintadas = set()
         self.serie_ponto = {r["linha"] for r in registros if r.get("serie_ponto")}  # o verde mais escuro da planilha
@@ -446,7 +448,7 @@ class Pagina0236(Pagina):
             pass  # aba ainda nao montada
 
     def _botoes(self):
-        pronto = bool(self.notas) and not self.erros and not self.ocupado and not self.app.ocupado
+        pronto = bool(self.notas) and not self.erros and not (self.ocupado or self.app.ocupado or self.conferindo)
         pendentes = self._pendentes()
         retomar = pronto and pendentes and len(pendentes) < len(self.notas)
         self.b_iniciar.configure(state="normal" if pronto and pendentes else "disabled",
@@ -510,8 +512,6 @@ class Pagina0236(Pagina):
         for n in notas:
             for r in n["itens"]:
                 self._estado(r["linha"], "pendente")
-        self.parar.clear()
-        self.retomar.clear()
         self.ocupado = self.app.ocupado = True
         self.avisou_excel = False
         self.execucao = {"inicio": time.time(), "notas": notas, "feitas": 0, "gasto": 0.0, "tempo_pausado": 0.0,
@@ -519,18 +519,11 @@ class Pagina0236(Pagina):
         self.app._atualizar_botoes()
         self._botoes()
         self._status("Iniciando…", "destaque")
-        self.app.contagem(self, "Clique no campo Chave Acesso NF-e no SRP")
         self._atualizar_previsao()
-        self.pausar.clear()
-        self.soltar_atalhos, falhas = atalhos_globais({VK_F8: lambda: self.fila.put(("parar",)),
-                                                       VK_F9: lambda: self.fila.put(("pausa",))})
-        self.escrever("Aviso: F8/F9 já estão em uso por outro programa; use os botoes ou o mouse no canto." if falhas
-                      else "Atalhos: F9 pausa ao fim da nota (e continua), F8 para.")
         intervalo = 0.5 if self.passo_a_passo.get() else 0
         if intervalo:
             self.escrever("Passo a passo ligado: 0,5 s antes de cada ação; a próxima ação aparece aqui e na linha de status.")
-        self.thread = threading.Thread(target=self._rodar, args=(notas, intervalo), daemon=True)
-        self.thread.start()
+        self._iniciar_robo(self._rodar, (notas, intervalo), "Clique no campo Chave Acesso NF-e no SRP")
 
     def _criar_aba_lancados(self):
         """Cria a aba "Lançados" na planilha ao iniciar (usuario, 20/11/2026), se ainda nao existir: o pintor copia
@@ -593,15 +586,10 @@ class Pagina0236(Pagina):
             self.retomar.set()
 
     # ---------- eventos da fila (Pagina._tratar) ----------
-    def _ao_fim(self):
-        if self.soltar_atalhos:
-            self.soltar_atalhos()
-            self.soltar_atalhos = None
-        self.ocupado = self.pausado = False
+    def _fechar_execucao(self):
         self.app.ocupado = False
         self.app._atualizar_botoes()
         self._fim()
-        visual.piscar_barra(self.app)
 
     def _ao_negocio(self, linhas):
         """Nota com o erro "Negocio invalido": pinta de COR_NEGOCIO (sem copiar para a aba Lancados) e comenta na CHAVE NF."""
@@ -705,9 +693,8 @@ class Pagina0236(Pagina):
         self.estados[linha] = nome
         if nome == "pausado":
             self.pausado = True
-            if anterior != "pausado":  # o usuario costuma estar no Citrix: som e o botao piscando na barra de tarefas
-                self.app.bell()
-                visual.piscar_barra(self.app)
+            if anterior != "pausado":
+                self._chamar_atencao()
         elif nome == "executando":
             self.pausado = False
         self._contar_execucao(nome)
@@ -715,9 +702,13 @@ class Pagina0236(Pagina):
             self._pintar_nota(linha)
         self._atualizar_linha(linha)
         self._atualizar_resumo()
+        self._refiltrar()
         iid = self.iids.get(linha)
         if iid and nome in ("executando", "pausado"):
-            self.tabela.see(iid)
+            try:
+                self.tabela.see(iid)
+            except tk.TclError:  # linha escondida pelo filtro
+                pass
         self.barra.configure(value=self._feitas())
         self._botoes()
 
@@ -804,15 +795,15 @@ class Pagina0236(Pagina):
         snac0236.registrar_no_log("  pintura: " + texto.strip())
 
     # ---------- conferir a planilha com os logs (usuario, 09/11/2026) ----------
-    def _ler_conferencia(self):
-        """(notas da planilha relidas, com a cor atual de cada linha; resultado de conferir_com_logs; logs) ou None."""
+    def _ler_conferencia(self, caminho):
+        """Thread: relê a planilha (cor atual de cada linha) e os logs; o resultado volta pela fila (`conferido`)."""
         try:
-            _, notas, _ = snac0236.carregar(self.caminho)
+            with self.trava_pintura:  # nao le a planilha no meio de uma gravacao do pintor
+                _, notas, _ = snac0236.carregar(caminho)
             logs = snac0236.notas_nos_logs(pasta_logs())
+            self.fila.put(("conferido", caminho, (snac0236.conferir_com_logs(notas, logs), logs), None))
         except Exception as erro:
-            self.app.avisar("Não consegui ler a planilha ou os logs", str(erro), tipo="erro")
-            return None
-        return notas, snac0236.conferir_com_logs(notas, logs), logs
+            self.fila.put(("conferido", caminho, None, str(erro)))
 
     def _linhas(self, nota):
         linhas = [r["linha"] for r in nota["itens"]]
@@ -840,12 +831,23 @@ class Pagina0236(Pagina):
         if not self.caminho:
             self.app.avisar("Conferir com os logs", "Carregue a planilha da SNAC0236 primeiro.")
             return
-        if self.ocupado:
+        if self.ocupado or self.conferindo:
             return
-        lido = self._ler_conferencia()
-        if not lido:
+        self.conferindo = True
+        self._botoes()  # sem Iniciar enquanto confere
+        self._status("Conferindo com os logs…", "destaque")
+        threading.Thread(target=self._ler_conferencia, args=(self.caminho,), daemon=True).start()
+
+    def _ao_conferido(self, caminho, lido, erro):
+        self.conferindo = False
+        self._botoes()
+        if erro:
+            self._status("Conferência não concluída", "erro")
+            self.app.avisar("Não consegui ler a planilha ou os logs", erro, tipo="erro")
             return
-        _notas, achado, logs = lido
+        if caminho != self.caminho or self.ocupado:
+            return  # trocaram a planilha enquanto lia
+        achado, logs = lido
         nome = Path(self.caminho).name
         self.escrever(f"Conferência de {nome} com os logs ({len(logs)} nota(s) nos logs dos últimos 30 dias; os logs "
                       "guardam só os 6 últimos dígitos da chave):")
@@ -893,6 +895,16 @@ class Pagina0236(Pagina):
             return True
         lote = self._lote()
         ja = [n for n in lote if logs.get(n["chave"][-6:], {}).get("sucesso")]
+        meio = [n for n in lote if n not in ja and logs.get(n["chave"][-6:], {}).get("interrompida")]
+        if meio and not visual.dialogo(
+                self.app, "Integração sem confirmação",
+                f"O robô clicou em Integrar em {qtd(len(meio), 'nota deste lote', 'notas deste lote')} e parou antes da "
+                "confirmação. Confira no SRP se já está integrada antes de continuar.",
+                [("Cancelar", False, "Secundario.TButton"), ("Iniciar assim mesmo", True, "Perigo.TButton")],
+                tipo="aviso", padrao=0, cancelar=False,
+                lista=[f"linha {self._linhas(n)}  (…{n['chave'][-6:]}, {logs[n['chave'][-6:]].get('quando', '')})"
+                       for n in meio]):
+            return False
         if not ja:
             return True
         resposta = visual.dialogo(
@@ -937,13 +949,7 @@ class Pagina0236(Pagina):
             titulo = "Pausado" + (f": {nota.group(1)}" if nota else "")
             motivo = (nota.group(2) if nota else antes).strip().rstrip(".").strip()
             instrucao = depois.lstrip(".: ").strip() or "Resolva no SRP e clique em Continuar."
-            self.pausa_titulo.configure(text=titulo.replace("...", "…"))
-            self.pausa_motivo.configure(text=motivo[:1].upper() + motivo[1:])
-            self.pausa_instrucao.configure(text=instrucao[:1].upper() + instrucao[1:])
-            if motivo:
-                self.pausa_motivo.pack(fill="x", pady=(esp(1), 0), before=self.pausa_instrucao)
-            else:
-                self.pausa_motivo.pack_forget()
+            self._preencher_faixa(titulo.replace("...", "…"), motivo[:1].upper() + motivo[1:], instrucao)
             if not self.faixa_pausa.winfo_manager():
                 self.faixa_pausa.pack(fill="x", pady=(esp(3), 0), after=self.zona)
         except (tk.TclError, AttributeError):
