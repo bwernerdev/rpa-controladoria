@@ -134,7 +134,7 @@ def passos(r, conta_editavel=None):
     seq = [("digitar", r["item"]), ("tab", None), ("digitar", r["custo"]), ("tab", None)]
     if usar_conta:
         seq += [("digitar", r["conta"]), ("tab", None)]
-    seq += [("digitar", r["quantidade"].replace(".", ",")), ("tab", None)]
+    seq += [("digitar", r["quantidade"].replace(",", ".")), ("tab", None)]
     return seq
 
 
@@ -1764,7 +1764,7 @@ class Execucao0234(GuardaJanela):
                         return 1
                     if campo == "quantidade" and coluna_qtd is None:
                         coluna_qtd = (foco[0], foco[2], foco[3] - foco[1])
-                    valor = r["quantidade"].replace(".", ",") if campo == "quantidade" else r[campo]
+                    valor = r["quantidade"].replace(",", ".") if campo == "quantidade" else r[campo]
                     motivo = f"o SRP não avançou depois do {NOME_CAMPO[campo]}"
                     try:
                         self.teclar("digitar", valor)

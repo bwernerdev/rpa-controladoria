@@ -12,6 +12,12 @@ class Textos(unittest.TestCase):
 
         self.assertEqual(NOME, "Robô SRP")
 
+    def test_quantidade_digitada_com_ponto(self):
+        r = {"item": "900135", "custo": "7300", "conta": "", "quantidade": "2.5"}
+        for valor in ("2.5", "2,5"):
+            seq = core.passos(dict(r, quantidade=valor))
+            self.assertIn(("digitar", "2.5"), seq)
+
     def test_plural(self):
         self.assertEqual(core.qtd(1, "nota", "notas"), "1 nota")
         self.assertEqual(core.qtd(0, "nota", "notas"), "0 notas")
