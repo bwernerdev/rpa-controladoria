@@ -1820,11 +1820,16 @@ class Execucao0236(core.GuardaJanela):
             self.devagar(f"Enter {vez + 1} na linha {nome_linha} (procurando {NOME_RATEIO[pendentes[0]]})")
             anterior = foco
             foco = self.enter_rateio("rateio", vez, foco)
+            if foco is None and pendentes[0] == "base" and "base" in rateio:
+                # campo sem ciano (31/12/2026: CST e "Classificacao Tributaria" antes da Base na DIF. ALIQUOTAS): so Enter;
+                # nada e digitado ate o foco reaparecer nesta linha, numa coluna conhecida. Antes da Aliquota, pausa.
+                continue
             if not na_linha(foco, rotulo):
                 raise Travou("rateio", f"o cursor saiu da linha {nome_linha} antes do campo {NOME_RATEIO[pendentes[0]]}"
                                        f"{self.local(foco)}; confira os campos dessa linha")
             coluna = coluna_rateio(foco, rateio)
-            if coluna is None and pendentes[0] not in rateio and anterior is not None and foco[0] > anterior[0]:
+            if (coluna is None and pendentes[0] not in rateio and anterior is not None and foco[0] > anterior[0]
+                    and nome_linha != "DIF. ALIQUOTAS"):  # na DIF o campo a direita do Ident e o CST (31/12/2026)
                 # titulo da coluna nao lido no OCR (log de 26/11/2026: Base e Aliquota): no SRP o Enter so para em
                 # Ident, Base e Aliquota, entao o campo a direita na mesma linha e o proximo da ordem
                 coluna = pendentes[0]

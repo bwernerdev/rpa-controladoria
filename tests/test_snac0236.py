@@ -971,6 +971,50 @@ class NatOper(unittest.TestCase):
                              {f"t{cod}{c}0": "0" for cod in ("108", "101") for c in ("ident", "base", "aliquota")})
         self.assertEqual(log.count("DIF. ALIQUOTAS no Rateio"), 2, log)
 
+    def test_dif_aliquotas_com_cst_e_campo_sem_cor_antes_da_base(self):
+        """31/12/2026: a grade ganhou "Classificação Tributária"; na linha 108, depois do Ident o Enter para no CST
+        (estreito, fora das colunas digitadas) e num campo sem ciano antes da Base. So Enter neles, nada digitado."""
+        codigo, avisos, srp = self.rodar_dif_com_cst()
+        self.assertEqual((codigo, len(srp.integradas)), (0, 1), avisos)
+        self.assertEqual({n: v for n, v in srp.integradas[0].items() if n.startswith("t")},
+                         {f"t{cod}{c}0": "0" for cod in ("108", "101") for c in ("ident", "base", "aliquota")})
+
+    def test_dif_aliquotas_na_duvida_pausa_sem_digitar_no_cst(self):
+        sem_titulo = [p for p in PALAVRAS_DIF if "base" not in p[0].lower() and "calc" not in p[0].lower()]
+        self.assertLess(len(sem_titulo), len(PALAVRAS_DIF))
+        for palavras, sem_cor in ((sem_titulo, ("t108classe",)), (PALAVRAS_DIF, ("t108classe", "t108aliquota"))):
+            with self.subTest(sem_cor=sem_cor):
+                _, avisos, srp = self.rodar_dif_com_cst(palavras, sem_cor)
+                self.assertIn("PAUSADO", " ".join(avisos))
+                self.assertNotIn("t108cst0", srp.atual)
+
+    def rodar_dif_com_cst(self, palavras=PALAVRAS_DIF, sem_cor=("t108classe",)):
+        class ComCst(SRP0236):
+            def campos(self):
+                cab, rateio = super().campos()
+                i = rateio.index("t108ident") + 1
+                return cab, rateio[:i] + ["t108cst", "t108classe"] + rateio[i:]
+
+            def onde(self):
+                cab, rateio = self.campos()
+                j = (self.indice - len(cab)) % (1 + len(rateio))
+                nome = rateio[j - 1] if self.indice >= len(cab) and j else None
+                if nome in ("t108cst", "t108classe"):
+                    return f"{nome}0", (900, 600, 908, 612)  # estreito, a direita do Ident
+                return super().onde()
+
+            def caixa(self, _janela=None):
+                return None if (self.onde()[0] or "").startswith(sem_cor) else super().caixa(_janela)
+
+        base = self.srp_542()
+        srp = ComCst(transferencia=True)
+        srp.__dict__.update({k: v for k, v in base.__dict__.items() if k != "lock"})
+        srp.linhas_tributo = {"108": 600, "101": 630}
+        srp.iniciais.update({"t108ident": "2", "t108base": "300.00", "t108aliquota": "5.0000"})
+        with ambiente(srp, palavras=palavras):
+            codigo, avisos, _ = rodar(srp, [nota(self.SC, [item("900135", oper="542")])])
+        return codigo, avisos, srp
+
     def test_rateio_da_542_com_imposto_nao_mexe_na_dif_aliquotas(self):
         srp = self.srp_542()
         srp.linhas_tributo = {"108": 600, "101": 630}

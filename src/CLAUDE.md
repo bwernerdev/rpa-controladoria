@@ -59,3 +59,4 @@
 - `instalar.ps1` nao sobrescreve a BASE PADRAO que ja existe; `build.ps1` roda ruff, testes e `sem_modulos_do_exe.py` antes do release (23/12/2026).
 - Uma janela so na hora de instalar (30/12/2026): `marcar_instancia` (mutex, no `__main__` do gui) e `outra_instancia_aberta` em `aplicar_atualizacao`; duas janelas atualizaram juntas, o Kaspersky acusou o instalar.ps1 e o exe instalado sumiu.
 - v1.19.0 (31/12/2026): sem PowerShell e sem `instalar.cmd`/`.ps1` (onde as notas acima os citam, vale este item): proxy pelo WinINet (`_blocos_windows`, `_consulta_windows`, `_baixar_windows`); instalacao pelo proprio exe (`aplicar_atualizacao` reaproveitada + `criar_atalhos`).
+- DIF. ALIQUOTAS (31/12/2026): depois do Ident o SRP para no CST e num campo sem ciano ("Classificacao Tributaria"); so antes da Base o `preencher_linha` segue com Enter, e na DIF nao vale o "campo pela ordem do Enter". Nao testado no SRP real.
