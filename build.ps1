@@ -2,7 +2,7 @@
 # O exe acha o Tesseract numa pasta tesseract ao lado dele (como no zip/instalacao); a raiz do projeto fica sem exe.
 # Abertura medida (30/10/2026): ~4,6 s, quase tudo antes do Python comecar (verificacao do Windows/antivirus);
 # o formato de pasta (--onedir) deu o mesmo tempo, por isso ficou o arquivo unico.
-# Depois do exe, monta release\RPA-SRP-vX.Y.Z.zip (exe + tesseract\ + BASE PADRAO*.xlsx + instalar.cmd) para o GitHub Releases;
+# Depois do exe, monta release\RPA-SRP-vX.Y.Z.zip (exe + tesseract\ + BASE PADRAO*.xlsx; o proprio exe se instala) para o GitHub Releases;
 # o exe e o zip nao vao ao git. Antes de tudo roda o ruff e os testes (inclusive sem os modulos fora do exe).
 $raiz = $PWD.Path
 # Sem zip antigo desta versao: se uma checagem falhar, o publicar.ps1 nao acha o que publicar.
@@ -35,8 +35,6 @@ New-Item -ItemType Directory -Force "$pacote\planilhas", "$raiz\release" | Out-N
 Copy-Item "$raiz\build\dist\RPA-SRP.exe" $pacote
 Copy-Item "$raiz\vendor\tesseract" "$pacote\tesseract" -Recurse
 Copy-Item "$raiz\planilhas\BASE PADRAO*.xlsx" "$pacote\planilhas"  # SNAC0234 e SNAC0236
-# instalar.ps1 fica no zip: as versoes ate a v1.18.0 recusam o pacote sem ele
-Copy-Item "$raiz\scripts\instalar.cmd", "$raiz\scripts\instalar.ps1" $pacote
 $zip = "$raiz\release\RPA-SRP-v$versao"
 # so a versao atual fica na pasta (os zips anteriores saem no comeco): as antigas estao no GitHub Releases
 # shutil em vez de Compress-Archive: o do PowerShell 5.1 grava caminhos com "\" (outros descompactadores reclamam)

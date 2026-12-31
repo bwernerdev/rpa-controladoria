@@ -4,11 +4,12 @@ import os
 import queue
 import re
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from PIL import ImageTk
 
@@ -20,6 +21,7 @@ from core import (
     caminho_tesseract,
     citrix_aberto,
     contas_suspeitas,
+    criar_atalhos,
     descrever,
     executar,
     gravar_json,
@@ -31,7 +33,9 @@ from core import (
     marcar_instancia,
     outra_instancia_aberta,
     pasta_base,
+    pasta_instalacao,
     pasta_logs,
+    pode_instalar,
     qtd,
     registrar_atualizacao,
     registrar_falha_tela,
@@ -1550,10 +1554,45 @@ def fechar_abertura():
         pass
 
 
+def oferecer_instalacao(origem):
+    """Aberto da pasta extraida do zip: pergunta se instala. Verdadeiro = encerrar (instalou, ou a instalacao falhou)."""
+    fechar_abertura()
+    raiz = tk.Tk()
+    raiz.withdraw()
+    try:
+        if not messagebox.askyesno(NOME, "Instalar o Robô SRP neste computador?\n\nEle vai para a sua pasta de programas, "
+                                   "com atalho na área de trabalho e no menu Iniciar.\n\n\"Não\" abre direto desta pasta."):
+            return False
+        try:
+            exe = pasta_instalacao() / "RPA-SRP.exe"
+            if exe.exists():
+                exe.open("r+b").close()  # aberto (inclusive versao antiga, sem o mutex) = PermissionError
+            aplicar_atualizacao(origem, pasta_instalacao())
+        except (OSError, RuntimeError) as erro:
+            messagebox.showerror(NOME, f"Não consegui instalar: {erro}\n\nFeche o Robô SRP instalado e tente de novo.")
+            return True  # encerra: aberto da pasta extraida, pareceria instalado
+        try:
+            criar_atalhos(pasta_instalacao())
+        except Exception as erro:  # instalado e aberto: so o atalho faltou
+            messagebox.showwarning(NOME, f"Instalado, mas não consegui criar o atalho: {erro}")
+        return True
+    finally:
+        raiz.destroy()
+
+
 if __name__ == "__main__":
     marcar_instancia()
-    if getattr(sys, "frozen", False) and not outra_instancia_aberta():
-        limpar_sobras(pasta_base())
+    if getattr(sys, "frozen", False):
+        # duplo clique dentro do zip: o Windows extrai so o exe para a pasta temporaria, sem o tesseract
+        if pasta_base().is_relative_to(tempfile.gettempdir()) and not caminho_tesseract():
+            fechar_abertura()
+            tk.Tk().withdraw()
+            messagebox.showerror(NOME, "Extraia o zip inteiro antes de abrir o RPA-SRP.exe.")
+            sys.exit()
+        if pode_instalar(pasta_base()) and oferecer_instalacao(pasta_base()):
+            sys.exit()
+        if not outra_instancia_aberta():
+            limpar_sobras(pasta_base())
     app = App()
     app.after(0, fechar_abertura)
     app.mainloop()

@@ -4,10 +4,10 @@ Só digita e confere: nunca faz login nem corrige dado sozinho. Se o SRP recusa 
 
 ## Instalar
 1. Em [Releases](../../releases), baixe o `RPA-SRP-vX.Y.Z.zip` mais recente e extraia.
-2. Duplo clique em **`instalar.cmd`**: copia para `%LOCALAPPDATA%\Programs\RPA-SRP` (sem administrador) e cria o atalho **Robô SRP** (desktop e menu Iniciar). A pasta extraída pode ser apagada.
-3. Sem instalar: `RPA-SRP.exe` roda da pasta extraída, com `tesseract\` ao lado.
+2. Duplo clique em **`RPA-SRP.exe`** e responda **Sim**: copia para `%LOCALAPPDATA%\Programs\RPA-SRP` (sem administrador) e cria o atalho **Robô SRP** (desktop e menu Iniciar). A pasta extraída pode ser apagada.
+3. Sem instalar: responda **Não** e o app roda da pasta extraída, com `tesseract\` ao lado.
 
-**Atualização** (desde a v1.9.0): ao abrir e a cada hora, o app confere o GitHub e pergunta se quer atualizar (baixa, confere SHA-256, troca os arquivos e reabre). Mantém config, contas aprendidas, andamento, logs e as planilhas (a BASE PADRAO só é copiada se não existir). Durante um preenchimento, só pergunta ao terminar. Conferir na hora: clique na versão no rodapé. Resultado em Detalhes e `logs\atualizacao.log`. Até a v1.12.18 não há fallback de proxy: em rede com proxy automático, atualizar à mão uma vez (instalar com o zip novo, app fechado).
+**Atualização** (desde a v1.9.0): ao abrir e a cada hora, o app confere o GitHub e pergunta se quer atualizar (baixa, confere SHA-256, troca os arquivos e reabre). Mantém config, contas aprendidas, andamento, logs e as planilhas (a BASE PADRAO só é copiada se não existir). Durante um preenchimento, só pergunta ao terminar. Conferir na hora: clique na versão no rodapé. Resultado em Detalhes e `logs\atualizacao.log`. Até a v1.12.18 não há fallback de proxy: em rede com proxy automático, atualizar à mão uma vez (instalar com o zip novo, app fechado). Até a v1.18.0 a atualização automática também não serve: instale o zip novo uma vez.
 
 ## Preparar a planilha
 Modelo: `planilhas\BASE PADRAO.xlsx`. Linha 1 exata: `Item | C/Custo | Conta | Quantidade`.

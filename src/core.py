@@ -1183,31 +1183,58 @@ def versao_tupla(texto):
         return (0,)
 
 
-def _powershell_web(script, tempo_limite):
-    """Roda um trecho do PowerShell que usa o proxy do Windows (PAC/autodetect da rede da empresa, com a credencial do
+def _blocos_windows(url, cabecalhos="", tempo_limite=30):
+    """GET pelo WinINet, o HTTP do Windows: usa o proxy do sistema (PAC/autodetect da rede da empresa, com a credencial do
     usuario logado). O urllib do Python so enxerga proxy fixo: numa rede com PAC ele tenta ir direto e e barrado."""
-    prefixo = ("$ProgressPreference='SilentlyContinue'; $ErrorActionPreference='Stop'; "
-               "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; "
-               "$p=[Net.WebRequest]::DefaultWebProxy; if ($p) { $p.Credentials=[Net.CredentialCache]::DefaultCredentials }; "
-               "[Console]::OutputEncoding=[Text.Encoding]::UTF8; ")
-    resultado = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", prefixo + script],
-                               capture_output=True, encoding="utf-8", errors="replace", timeout=tempo_limite,
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if resultado.returncode != 0:
-        erro = " ".join((resultado.stderr or "").split())
-        raise OSError(erro[:300] or f"PowerShell saiu com {resultado.returncode}")
-    return resultado.stdout
+    import ctypes
+    from ctypes import wintypes
+    w = ctypes.WinDLL("wininet", use_last_error=True)
+    ponteiro, numero, texto = ctypes.c_void_p, wintypes.DWORD, wintypes.LPCWSTR
+    w.InternetOpenW.restype = w.InternetOpenUrlW.restype = ponteiro
+    w.InternetOpenW.argtypes = [texto, numero, texto, texto, numero]
+    w.InternetOpenUrlW.argtypes = [ponteiro, texto, texto, numero, numero, ctypes.c_size_t]
+    w.InternetSetOptionW.argtypes = [ponteiro, numero, ponteiro, numero]
+    w.HttpQueryInfoW.argtypes = [ponteiro, numero, ponteiro, ctypes.POINTER(numero), ponteiro]
+    w.InternetReadFile.argtypes = [ponteiro, ponteiro, numero, ctypes.POINTER(numero)]
+    w.InternetCloseHandle.argtypes = [ponteiro]
+
+    def falha(etapa):
+        return OSError(f"{etapa}: erro {ctypes.get_last_error()} do HTTP do Windows")
+
+    sessao = w.InternetOpenW("RPA-SRP", 0, None, None, 0)  # 0 = proxy configurado no Windows
+    if not sessao:
+        raise falha("abrir")
+    pedido = None
+    try:
+        prazo = numero(int(tempo_limite * 1000))
+        for opcao in (2, 5, 6):  # tempo limite para conectar, enviar e receber
+            w.InternetSetOptionW(sessao, opcao, ctypes.byref(prazo), ctypes.sizeof(prazo))
+        # sempre do servidor (sem cache) e sem janelas do Windows
+        pedido = w.InternetOpenUrlW(sessao, url, cabecalhos or None, 0xFFFFFFFF if cabecalhos else 0,
+                                    0x80000000 | 0x04000000 | 0x200, 0)
+        if not pedido:
+            raise falha("conectar")
+        status, tamanho = numero(0), numero(4)
+        if not w.HttpQueryInfoW(pedido, 19 | 0x20000000, ctypes.byref(status), ctypes.byref(tamanho), None):
+            raise falha("ler a resposta")
+        if status.value != 200:
+            raise OSError(f"o servidor respondeu {status.value}")
+        bloco, lidos = ctypes.create_string_buffer(256 * 1024), numero(0)
+        while True:
+            if not w.InternetReadFile(pedido, bloco, len(bloco), ctypes.byref(lidos)):
+                raise falha("receber")
+            if not lidos.value:
+                return
+            yield bloco.raw[:lidos.value]
+    finally:
+        if pedido:
+            w.InternetCloseHandle(pedido)
+        w.InternetCloseHandle(sessao)
 
 
-def _texto_ps(texto):
-    return "'" + str(texto).replace("'", "''") + "'"
-
-
-def _consulta_powershell(url, tempo_limite=40):
+def _consulta_windows(url):
     """GET de uma URL da API do GitHub pelo proxy do Windows; devolve o JSON."""
-    saida = _powershell_web(f"(Invoke-WebRequest -UseBasicParsing -Uri {_texto_ps(url)} -UserAgent 'RPA-SRP' "
-                            "-Headers @{Accept='application/vnd.github+json'} -TimeoutSec 30).Content", tempo_limite)
-    return json.loads(saida)
+    return json.loads(b"".join(_blocos_windows(url, "Accept: application/vnd.github+json")))
 
 
 def _erro_curto(erro):
@@ -1218,7 +1245,7 @@ def _erro_curto(erro):
 def verificar_atualizacao(atual, tempo_limite=5):
     """Consulta o release mais novo do GitHub. Devolve (info, texto): `info` como em `buscar_atualizacao` (ou None) e
     `texto` = o que aconteceu, para o console e o logs\atualizacao.log. Tenta direto (urllib) e, se falhar, pelo proxy do
-    Windows (PowerShell). Nunca levanta erro: a checagem nao pode atrapalhar o app."""
+    Windows (WinINet). Nunca levanta erro: a checagem nao pode atrapalhar o app."""
     import urllib.request
     url = f"https://api.github.com/repos/{REPOSITORIO}/releases/latest"
     caminho = "direta"
@@ -1229,7 +1256,7 @@ def verificar_atualizacao(atual, tempo_limite=5):
     except Exception as erro_direto:
         caminho = "pelo proxy do Windows"
         try:
-            dados = _consulta_powershell(url)
+            dados = _consulta_windows(url)
         except Exception as erro_proxy:
             return None, (f"Não consegui consultar atualizações (direto: {_erro_curto(erro_direto)}; "
                           f"pelo proxy do Windows: {_erro_curto(erro_proxy)})")
@@ -1256,7 +1283,7 @@ def buscar_atualizacao(atual, tempo_limite=5):
 
 
 def registrar_atualizacao(texto):
-    """Acrescenta uma linha com data e hora no logs\atualizacao.log (o mesmo do instalar.ps1). Falha = ignora."""
+    """Acrescenta uma linha com data e hora no logs\atualizacao.log . Falha = ignora."""
     try:
         arquivo = pasta_logs() / "atualizacao.log"
         arquivo.parent.mkdir(parents=True, exist_ok=True)
@@ -1279,28 +1306,18 @@ def registrar_falha_tela(contexto):
         pass
 
 
-def _baixar_powershell(url, arquivo, total, progresso, tempo_limite=900):
-    """Baixa `url` para `arquivo` pelo proxy do Windows, informando o tamanho do arquivo enquanto cresce."""
-    import threading
-    feito = threading.Event()
-    falha = []
-
-    def rodar():
-        try:
-            _powershell_web(f"Invoke-WebRequest -UseBasicParsing -Uri {_texto_ps(url)} -UserAgent 'RPA-SRP' "
-                            f"-OutFile {_texto_ps(arquivo)} -TimeoutSec 600", tempo_limite)
-        except Exception as erro:
-            falha.append(erro)
-        finally:
-            feito.set()
-    threading.Thread(target=rodar, daemon=True).start()
-    while not feito.wait(0.5):
-        if progresso and arquivo.exists():
-            progresso(arquivo.stat().st_size, total)
-    if falha:
-        raise OSError(f"download pelo proxy do Windows falhou: {_erro_curto(falha[0])}")
-    if progresso and arquivo.exists():
-        progresso(arquivo.stat().st_size, total)
+def _baixar_windows(url, arquivo, total, progresso):
+    """Baixa `url` para `arquivo` pelo proxy do Windows."""
+    baixados = 0
+    try:
+        with open(arquivo, "wb") as saida:
+            for bloco in _blocos_windows(url, tempo_limite=120):
+                saida.write(bloco)
+                baixados += len(bloco)
+                if progresso:
+                    progresso(baixados, total)
+    except OSError as erro:
+        raise OSError(f"download pelo proxy do Windows falhou: {_erro_curto(erro)}") from erro
 
 
 def baixar_atualizacao(info, progresso=None):
@@ -1340,7 +1357,7 @@ def _baixar_na_pasta(info, pasta, progresso):
                     progresso(baixados, total)
     except OSError:
         arquivo.unlink(missing_ok=True)
-        _baixar_powershell(info["url"], arquivo, info.get("tamanho") or 0, progresso)
+        _baixar_windows(info["url"], arquivo, info.get("tamanho") or 0, progresso)
         soma = hashlib.sha256(arquivo.read_bytes())
     if soma.hexdigest() != info["sha256"].lower():
         raise ValueError("o arquivo baixado não confere com o publicado (SHA-256 diferente); atualização cancelada")
@@ -1455,9 +1472,35 @@ def aplicar_atualizacao(pacote, destino):
     except OSError:
         _desfazer(destino, feitas)
         raise
-    if pacote.parent.name.startswith("rpa-srp-"):  # a pasta temporaria do download
+    # so a pasta temporaria do download: na instalacao o pacote e a pasta extraida pelo usuario
+    if pacote.parent.name.startswith("rpa-srp-") and pacote.parent.is_relative_to(tempfile.gettempdir()):
         shutil.rmtree(pacote.parent, ignore_errors=True)
     registrar_atualizacao("Atualização instalada; abrindo a versão nova")
+
+
+def pasta_instalacao():
+    return Path(os.environ["LOCALAPPDATA"]) / "Programs" / "RPA-SRP"
+
+
+def pode_instalar(origem):
+    """Verdadeiro quando o exe roda da pasta extraida do zip (exe e tesseract juntos), fora da instalacao."""
+    origem = Path(origem)
+    return ((origem / "RPA-SRP.exe").exists() and (origem / "tesseract" / "tesseract.exe").exists()
+            and origem.resolve() != pasta_instalacao().resolve())
+
+
+def criar_atalhos(destino, pastas=None):
+    """Atalho "Robô SRP" na area de trabalho e no menu Iniciar."""
+    from win32com.client import Dispatch
+    shell = Dispatch("WScript.Shell")
+    exe = Path(destino) / "RPA-SRP.exe"
+    for pasta in pastas or [shell.SpecialFolders("Desktop"), shell.SpecialFolders("Programs")]:
+        atalho = shell.CreateShortcut(str(Path(pasta) / "Robô SRP.lnk"))
+        atalho.TargetPath = str(exe)
+        atalho.WorkingDirectory = str(destino)
+        atalho.IconLocation = f"{exe},0"
+        atalho.Description = "Preenche o SRP a partir de uma planilha"
+        atalho.Save()
 
 
 COMPACTAR_DEPOIS = 2  # dias: logs de execucao mais velhos que isso vao para logs/arquivo-AAAAMM.zip

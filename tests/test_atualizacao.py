@@ -46,7 +46,7 @@ class Buscar(unittest.TestCase):
     def test_sem_internet_nao_levanta_erro(self):
         with (
             mock.patch("urllib.request.urlopen", side_effect=OSError("sem rede")),
-            mock.patch.object(core, "_consulta_powershell", side_effect=OSError("proxy fora")),
+            mock.patch.object(core, "_consulta_windows", side_effect=OSError("proxy fora")),
         ):
             info, texto = core.verificar_atualizacao("1.0.0")
         self.assertIsNone(info)
@@ -54,10 +54,10 @@ class Buscar(unittest.TestCase):
         self.assertIn("proxy fora", texto)
 
     def test_direto_barrado_vai_pelo_proxy_do_windows(self):
-        """Rede com PAC: o urllib nao ve o proxy e e barrado; o PowerShell usa o proxy do Windows."""
+        """Rede com PAC: o urllib nao ve o proxy e e barrado; o WinINet usa o proxy do Windows."""
         with (
             mock.patch("urllib.request.urlopen", side_effect=OSError("barrado")),
-            mock.patch.object(core, "_consulta_powershell", return_value=RELEASE) as ps,
+            mock.patch.object(core, "_consulta_windows", return_value=RELEASE) as ps,
         ):
             info, texto = core.verificar_atualizacao("1.9.0")
         ps.assert_called_once()
@@ -83,7 +83,6 @@ class Baixar(unittest.TestCase):
         arquivo = pasta / "pacote.zip"
         with zipfile.ZipFile(arquivo, "w") as z:
             z.writestr("RPA-SRP.exe", b"exe")
-            z.writestr("instalar.ps1", "# instalar")
             z.writestr("tesseract/tesseract.exe", b"t")
         return arquivo, hashlib.sha256(arquivo.read_bytes()).hexdigest()
 
@@ -96,13 +95,13 @@ class Baixar(unittest.TestCase):
         self.assertEqual(passos[-1][0], arquivo.stat().st_size)
 
     def test_download_pelo_proxy_do_windows(self):
-        """Consulta que so passou pelo proxy: baixa pelo PowerShell e confere o SHA-256 do mesmo jeito."""
+        """Consulta que so passou pelo proxy: baixa pelo WinINet e confere o SHA-256 do mesmo jeito."""
         origem, soma = self.pacote()
 
         def falso(url, arquivo, total, progresso):
             arquivo.write_bytes(origem.read_bytes())
         with (
-            mock.patch.object(core, "_baixar_powershell", side_effect=falso) as ps,
+            mock.patch.object(core, "_baixar_windows", side_effect=falso) as ps,
             mock.patch("urllib.request.urlopen", side_effect=AssertionError("nao devia ir direto")),
         ):
             destino = core.baixar_atualizacao({"url": "https://exemplo/x.zip", "sha256": soma, "tamanho": None,
@@ -113,7 +112,7 @@ class Baixar(unittest.TestCase):
     def test_download_direto_barrado_tenta_o_proxy(self):
         origem, soma = self.pacote()
         with (
-            mock.patch.object(core, "_baixar_powershell",
+            mock.patch.object(core, "_baixar_windows",
                               side_effect=lambda url, arquivo, *_: arquivo.write_bytes(origem.read_bytes())) as ps,
             mock.patch("urllib.request.urlopen", side_effect=OSError("barrado")),
         ):
@@ -193,6 +192,26 @@ class Trocar(unittest.TestCase):
                 mock.patch.object(core.time, "sleep"), self.assertRaises(OSError):
             core.aplicar_atualizacao(self.pacote, self.destino)
         self.assertEqual(self.conteudo(), ["velho", "velho", "velho"])
+
+    def test_instala_do_zero_sem_apagar_a_pasta_extraida(self):
+        shutil.rmtree(self.destino)
+        with mock.patch.object(core.subprocess, "Popen") as popen, \
+                mock.patch.object(core.tempfile, "gettempdir", return_value=str(self.destino)):
+            popen.return_value.wait.side_effect = core.subprocess.TimeoutExpired("exe", 5)
+            core.aplicar_atualizacao(self.pacote, self.destino)
+        self.assertEqual(self.conteudo(), ["novo", "novo", "novo"])
+        self.assertTrue(self.pacote.exists())
+
+    def test_so_oferece_instalar_fora_da_instalacao(self):
+        with mock.patch.object(core, "pasta_instalacao", return_value=self.destino):
+            self.assertFalse(core.pode_instalar(self.destino))
+            self.assertFalse(core.pode_instalar(self.destino.parent))
+            (self.pacote / "tesseract" / "tesseract.exe").write_text("t")
+            self.assertTrue(core.pode_instalar(self.pacote))
+
+    def test_cria_o_atalho(self):
+        core.criar_atalhos(self.destino, [self.destino])
+        self.assertTrue((self.destino / "Robô SRP.lnk").exists())
 
     def test_novo_fecha_logo_volta_tudo(self):
         with mock.patch.object(core.subprocess, "Popen"), self.assertRaisesRegex(OSError, "fechou logo"):

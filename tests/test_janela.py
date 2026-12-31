@@ -327,7 +327,7 @@ class Janela(unittest.TestCase):
 
     def test_falha_ao_instalar_a_atualizacao_devolve_a_tela(self):
         def aplicar(*_):
-            raise OSError("sem powershell")
+            raise OSError("sem permissao")
         self._trocar(gui, "aplicar_atualizacao", aplicar)
         self._trocar(gui, "registrar_atualizacao", lambda _texto: None)
         self.app.ocupado, self.app.baixando = True, "9.9.9"
