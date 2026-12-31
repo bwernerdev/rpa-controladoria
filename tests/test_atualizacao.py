@@ -139,5 +139,24 @@ class Baixar(unittest.TestCase):
             self.assertFalse(pasta.exists())
 
 
+class Instancia(unittest.TestCase):
+    """Duas janelas atualizando juntas rodavam dois instaladores (30/12/2026)."""
+
+    def test_outra_janela_aberta_nao_instala(self):
+        with mock.patch.object(core, "NOME_INSTANCIA", "RPA-SRP-teste"), mock.patch.object(core, "_INSTANCIA", None):
+            core.marcar_instancia()
+            self.assertFalse(core.outra_instancia_aberta())  # o proprio mutex nao conta
+            k = core._kernel32()
+            outra = k.CreateMutexW(None, False, "RPA-SRP-teste")
+            try:
+                with mock.patch.object(core.subprocess, "Popen") as popen, \
+                        self.assertRaisesRegex(RuntimeError, "outra janela"):
+                    core.aplicar_atualizacao("pacote", "destino")
+                popen.assert_not_called()
+            finally:
+                k.CloseHandle(outra)
+                k.CloseHandle(core._INSTANCIA)
+
+
 if __name__ == "__main__":
     unittest.main()

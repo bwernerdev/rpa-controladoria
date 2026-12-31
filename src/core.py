@@ -1351,9 +1351,44 @@ def _baixar_na_pasta(info, pasta, progresso):
     return destino
 
 
+_INSTANCIA = None
+NOME_INSTANCIA = "RPA-SRP-instancia"
+
+
+def _kernel32():
+    import ctypes
+    k = ctypes.WinDLL("kernel32")
+    k.CreateMutexW.restype = k.OpenMutexW.restype = ctypes.c_void_p
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    return k
+
+
+def marcar_instancia():
+    """Mutex nomeado que diz "o app esta aberto"; o Windows o solta quando o processo termina."""
+    global _INSTANCIA
+    _INSTANCIA = _kernel32().CreateMutexW(None, False, NOME_INSTANCIA)
+
+
+def outra_instancia_aberta():
+    """Solta o proprio mutex, ve se sobrou o de outra janela e marca de novo."""
+    global _INSTANCIA
+    k = _kernel32()
+    if _INSTANCIA:
+        k.CloseHandle(_INSTANCIA)
+        _INSTANCIA = None
+    outro = k.OpenMutexW(0x00100000, False, NOME_INSTANCIA)  # SYNCHRONIZE
+    if outro:
+        k.CloseHandle(outro)
+    marcar_instancia()
+    return bool(outro)
+
+
 def aplicar_atualizacao(pacote, destino):
     """Roda o instalar.ps1 do pacote num processo separado: ele espera este app fechar, troca exe e Tesseract em
     `destino` (mantendo config, contas aprendidas, andamento e logs) e abre o app de novo. Chamar e fechar o app."""
+    # duas janelas atualizando juntas = dois instaladores nos mesmos arquivos (30/12/2026)
+    if outra_instancia_aberta():
+        raise RuntimeError("há outra janela do Robô SRP aberta: feche todas menos uma e atualize de novo")
     log = Path(destino) / "logs" / "atualizacao.log"
     log.parent.mkdir(parents=True, exist_ok=True)
     # o exe novo, aberto no fim pelo script, nao pode herdar as variaveis do PyInstaller deste app
