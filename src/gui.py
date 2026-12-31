@@ -27,7 +27,9 @@ from core import (
     itens_repetidos,
     ler_planilha,
     ler_progresso,
+    limpar_sobras,
     marcar_instancia,
+    outra_instancia_aberta,
     pasta_base,
     pasta_logs,
     qtd,
@@ -1550,6 +1552,8 @@ def fechar_abertura():
 
 if __name__ == "__main__":
     marcar_instancia()
+    if getattr(sys, "frozen", False) and not outra_instancia_aberta():
+        limpar_sobras(pasta_base())
     app = App()
     app.after(0, fechar_abertura)
     app.mainloop()

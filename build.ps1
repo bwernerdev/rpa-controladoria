@@ -35,6 +35,7 @@ New-Item -ItemType Directory -Force "$pacote\planilhas", "$raiz\release" | Out-N
 Copy-Item "$raiz\build\dist\RPA-SRP.exe" $pacote
 Copy-Item "$raiz\vendor\tesseract" "$pacote\tesseract" -Recurse
 Copy-Item "$raiz\planilhas\BASE PADRAO*.xlsx" "$pacote\planilhas"  # SNAC0234 e SNAC0236
+# instalar.ps1 fica no zip: as versoes ate a v1.18.0 recusam o pacote sem ele
 Copy-Item "$raiz\scripts\instalar.cmd", "$raiz\scripts\instalar.ps1" $pacote
 $zip = "$raiz\release\RPA-SRP-v$versao"
 # so a versao atual fica na pasta (os zips anteriores saem no comeco): as antigas estao no GitHub Releases

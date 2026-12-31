@@ -3,6 +3,7 @@
 Sequencia por linha: Item, Tab, C/Custo, Tab, [Conta, Tab se o campo estiver editavel], Quantidade, Tab.
 A tela do Citrix e so imagem: o campo em foco e o bloco ciano; a Conta e editavel se o foco cai logo apos o C/Custo.
 """
+import contextlib
 import ctypes
 import hashlib
 import json
@@ -1304,7 +1305,7 @@ def _baixar_powershell(url, arquivo, total, progresso, tempo_limite=900):
 
 def baixar_atualizacao(info, progresso=None):
     """Baixa e extrai o zip do release numa pasta temporaria; confere o SHA-256 publicado pelo GitHub.
-    `progresso(baixados, total)` e opcional. Devolve a pasta com instalar.ps1 e RPA-SRP.exe. Sem o SHA-256 publicado
+    `progresso(baixados, total)` e opcional. Devolve a pasta com RPA-SRP.exe e tesseract\\. Sem o SHA-256 publicado
     nao baixa; em qualquer falha apaga a pasta temporaria."""
     if not info.get("sha256"):
         raise ValueError("o GitHub não informou o SHA-256 desta versão, então não dá para conferir o arquivo; "
@@ -1346,8 +1347,8 @@ def _baixar_na_pasta(info, pasta, progresso):
     destino = pasta / "pacote"
     with zipfile.ZipFile(arquivo) as zip_:
         zip_.extractall(destino)  # extractall descarta caminhos absolutos e ".."
-    if not (destino / "instalar.ps1").exists() or not (destino / "RPA-SRP.exe").exists():
-        raise ValueError("o pacote baixado não tem instalar.ps1 e RPA-SRP.exe")
+    if not (destino / "tesseract" / "tesseract.exe").exists() or not (destino / "RPA-SRP.exe").exists():
+        raise ValueError("o pacote baixado não tem RPA-SRP.exe e tesseract")
     return destino
 
 
@@ -1383,25 +1384,80 @@ def outra_instancia_aberta():
     return bool(outro)
 
 
-def aplicar_atualizacao(pacote, destino):
-    """Roda o instalar.ps1 do pacote num processo separado: ele espera este app fechar, troca exe e Tesseract em
-    `destino` (mantendo config, contas aprendidas, andamento e logs) e abre o app de novo. Chamar e fechar o app."""
-    # duas janelas atualizando juntas = dois instaladores nos mesmos arquivos (30/12/2026)
-    if outra_instancia_aberta():
-        raise RuntimeError("há outra janela do Robô SRP aberta: feche todas menos uma e atualize de novo")
-    log = Path(destino) / "logs" / "atualizacao.log"
-    log.parent.mkdir(parents=True, exist_ok=True)
-    # o exe novo, aberto no fim pelo script, nao pode herdar as variaveis do PyInstaller deste app
+def _apagar(caminho):
+    if caminho.is_dir():
+        shutil.rmtree(caminho, ignore_errors=True)
+    else:
+        with contextlib.suppress(OSError):
+            caminho.unlink()
+
+
+def limpar_sobras(destino):
+    """Apaga o que a ultima atualizacao deixou. O .velho ainda em uso fica para a proxima abertura."""
+    for nome in ("RPA-SRP.exe", "tesseract"):
+        _apagar(Path(destino) / (nome + ".novo"))
+        if (Path(destino) / nome).exists():  # sem o original, o .velho e a unica copia boa
+            _apagar(Path(destino) / (nome + ".velho"))
+
+
+def _desfazer(destino, feitas):
+    for de, para in reversed(feitas):
+        with contextlib.suppress(OSError):  # um passo que falha (ex.: antivirus levou o novo) nao impede os outros
+            os.rename(destino / para, destino / de)
+
+
+def _abrir_exe(destino, tentativas=20):
+    # o exe novo nao pode herdar as variaveis do PyInstaller deste app
     # (senao procura o python314.dll na pasta _MEI deste, apagada quando ele fecha)
     ambiente = {k: v for k, v in os.environ.items() if not k.upper().startswith(("_PYI_", "_MEIPASS"))}
     ambiente["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-    subprocess.Popen(
-        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File",
-         str(Path(pacote) / "instalar.ps1"), "-Destino", str(destino), "-SemAtalhos", "-Esperar", "60", "-Abrir",
-         "-Log", str(log)],
-        # console oculto (CREATE_NO_WINDOW); DETACHED_PROCESS faz o PowerShell 5.1 sair sem rodar nada
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        close_fds=True, env=ambiente)
+    for restam in range(tentativas - 1, -1, -1):
+        try:
+            novo = subprocess.Popen([str(destino / "RPA-SRP.exe")], cwd=str(destino), env=ambiente, close_fds=True)
+            break
+        except OSError:  # o antivirus ainda esta lendo o arquivo recem-copiado
+            if not restam:
+                raise
+            time.sleep(0.5)
+    try:
+        novo.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        return
+    raise OSError("a versão nova fechou logo ao abrir")
+
+
+def aplicar_atualizacao(pacote, destino):
+    """Troca o exe e o Tesseract de `destino` pelos do pacote (o Windows deixa renomear o exe em uso) e abre o app
+    novo; config, contas aprendidas, andamento, logs e planilhas ficam. Chamar e fechar o app logo em seguida, sem
+    importar mais nada: o PyInstaller leria os modulos do exe novo. Falha = desfaz e levanta o erro."""
+    # duas janelas atualizando juntas mexiam nos mesmos arquivos (30/12/2026)
+    if outra_instancia_aberta():
+        raise RuntimeError("há outra janela do Robô SRP aberta: feche todas menos uma e atualize de novo")
+    pacote, destino = Path(pacote), Path(destino)
+    limpar_sobras(destino)
+    shutil.copytree(pacote / "tesseract", destino / "tesseract.novo")
+    shutil.copy2(pacote / "RPA-SRP.exe", destino / "RPA-SRP.exe.novo")
+    (destino / "planilhas").mkdir(exist_ok=True)
+    for modelo in (pacote / "planilhas").glob("BASE PADRAO*.xlsx"):
+        if not (destino / "planilhas" / modelo.name).exists():  # a do usuario nao e sobrescrita
+            shutil.copy2(modelo, destino / "planilhas" / modelo.name)
+    if outra_instancia_aberta():  # aberta durante a copia
+        raise RuntimeError("outra janela do Robô SRP foi aberta durante a atualização: feche e atualize de novo")
+    feitas = []
+    try:
+        for nome in ("tesseract", "RPA-SRP.exe"):  # o exe por ultimo
+            for de, para in ((nome, nome + ".velho"), (nome + ".novo", nome)):
+                if de == nome and not (destino / de).exists():
+                    continue
+                os.rename(destino / de, destino / para)
+                feitas.append((de, para))
+        _abrir_exe(destino)
+    except OSError:
+        _desfazer(destino, feitas)
+        raise
+    if pacote.parent.name.startswith("rpa-srp-"):  # a pasta temporaria do download
+        shutil.rmtree(pacote.parent, ignore_errors=True)
+    registrar_atualizacao("Atualização instalada; abrindo a versão nova")
 
 
 COMPACTAR_DEPOIS = 2  # dias: logs de execucao mais velhos que isso vao para logs/arquivo-AAAAMM.zip

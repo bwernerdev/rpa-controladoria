@@ -3,6 +3,7 @@ import hashlib
 import io
 import json
 import pathlib
+import shutil
 import tempfile
 import unittest
 import zipfile
@@ -91,7 +92,7 @@ class Baixar(unittest.TestCase):
         passos = []
         destino = core.baixar_atualizacao({"url": arquivo.as_uri(), "sha256": soma, "tamanho": arquivo.stat().st_size},
                                           lambda feito, total: passos.append((feito, total)))
-        self.assertTrue((destino / "instalar.ps1").exists() and (destino / "tesseract" / "tesseract.exe").exists())
+        self.assertTrue((destino / "RPA-SRP.exe").exists() and (destino / "tesseract" / "tesseract.exe").exists())
         self.assertEqual(passos[-1][0], arquivo.stat().st_size)
 
     def test_download_pelo_proxy_do_windows(self):
@@ -156,6 +157,73 @@ class Instancia(unittest.TestCase):
             finally:
                 k.CloseHandle(outra)
                 k.CloseHandle(core._INSTANCIA)
+
+
+class Trocar(unittest.TestCase):
+    def setUp(self):
+        base = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, base, True)
+        self.pacote, self.destino = base / "rpa-srp-x" / "pacote", base / "app"
+        for pasta, texto in ((self.pacote, "novo"), (self.destino, "velho")):
+            (pasta / "tesseract").mkdir(parents=True)
+            (pasta / "planilhas").mkdir()
+            for nome in ("RPA-SRP.exe", "tesseract/tesseract.exe", "planilhas/BASE PADRAO.xlsx"):
+                (pasta / nome).write_text(texto)
+        for alvo, valor in (("outra_instancia_aberta", False), ("registrar_atualizacao", None)):
+            troca = mock.patch.object(core, alvo, return_value=valor)
+            troca.start()
+            self.addCleanup(troca.stop)
+
+    def conteudo(self):
+        nomes = ("RPA-SRP.exe", "tesseract/tesseract.exe", "planilhas/BASE PADRAO.xlsx")
+        return [(self.destino / n).read_text() for n in nomes]
+
+    def test_troca_abre_o_novo_e_mantem_a_planilha(self):
+        with mock.patch.object(core.subprocess, "Popen") as popen:
+            popen.return_value.wait.side_effect = core.subprocess.TimeoutExpired("exe", 5)
+            core.aplicar_atualizacao(self.pacote, self.destino)
+        self.assertEqual(self.conteudo(), ["novo", "novo", "velho"])
+        self.assertEqual(popen.call_args[0][0], [str(self.destino / "RPA-SRP.exe")])
+        self.assertFalse(self.pacote.parent.exists())
+        core.limpar_sobras(self.destino)
+        self.assertEqual(sorted(p.name for p in self.destino.iterdir()), ["RPA-SRP.exe", "planilhas", "tesseract"])
+
+    def test_nao_abriu_volta_tudo(self):
+        with mock.patch.object(core.subprocess, "Popen", side_effect=OSError("em uso")), \
+                mock.patch.object(core.time, "sleep"), self.assertRaises(OSError):
+            core.aplicar_atualizacao(self.pacote, self.destino)
+        self.assertEqual(self.conteudo(), ["velho", "velho", "velho"])
+
+    def test_novo_fecha_logo_volta_tudo(self):
+        with mock.patch.object(core.subprocess, "Popen"), self.assertRaisesRegex(OSError, "fechou logo"):
+            core.aplicar_atualizacao(self.pacote, self.destino)
+        self.assertEqual(self.conteudo(), ["velho", "velho", "velho"])
+
+    def test_antivirus_leva_o_exe_novo_volta_tudo(self):
+        def removido(*_, **__):
+            (self.destino / "RPA-SRP.exe").unlink(missing_ok=True)
+            raise OSError("removido")
+        with mock.patch.object(core.subprocess, "Popen", side_effect=removido), \
+                mock.patch.object(core.time, "sleep"), self.assertRaises(OSError):
+            core.aplicar_atualizacao(self.pacote, self.destino)
+        self.assertEqual(self.conteudo(), ["velho", "velho", "velho"])
+
+    def test_cada_renomear_que_falha_volta_tudo(self):
+        real = core.os.rename
+        for falha in range(1, 5):
+            chamadas = []
+
+            def renomear(de, para, falha=falha, chamadas=chamadas):
+                chamadas.append(de)
+                if len(chamadas) == falha:
+                    raise OSError("travado")
+                real(de, para)
+            with self.subTest(falha=falha), mock.patch.object(core.os, "rename", side_effect=renomear), \
+                    mock.patch.object(core.subprocess, "Popen") as popen:
+                with self.assertRaises(OSError):
+                    core.aplicar_atualizacao(self.pacote, self.destino)
+                popen.assert_not_called()
+                self.assertEqual(self.conteudo(), ["velho", "velho", "velho"])
 
 
 if __name__ == "__main__":
